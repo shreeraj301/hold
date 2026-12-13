@@ -192,7 +192,11 @@ export function createAudio() {
 
   return {
     start(){blip('open',294,.21,'sine',.064,294);window.setTimeout(()=>blip('open2',440,.29,'sine',.042,440),90)},
-    choose(k:string){let n=({needle:659,lance:494,bloom:330,drift:440} as Record<string,number>)[k];blip('choice',n,.122,'sine',.042,n*.995,.018);grit('sel',.036,.025,2700,.018)},
+    choose(k: string) {
+      const n = ({ needle: 659, lance: 494, bloom: 330, drift: 440 } as Record<string, number>)[k];
+      blip('choice', n, .122, 'sine', .042, n * .995, .018);
+      grit('sel', .036, .025, 2700, .018);
+    },
     lift(){blip("lift",493,.14,"sine",.053,659);window.setTimeout(()=>blip("step",988,.18,"sine",.033,988),72)},
     core(){blip("boss",116,.92,"triangle",.1,44);blip("res",220,.74,"sine",.049,110);grit("rumble",.57,.055,130)},
     effects(on: boolean){if(sfx)sfx.gain.value=on?1:0},

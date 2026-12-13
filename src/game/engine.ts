@@ -1051,7 +1051,7 @@ export function createGame(body: HTMLDivElement) {
   }
   function piece(g:G,k:TowerKind,x:number,y:number,a=0,scale=1,recoil=0,ranks=0) {
     at(g, x, y, 0, scale);
-    const c = color[k], metallic = light ? '#e2e2d9' : '#56625d', black = '#1c2625', rim = light ? '#777f79' : '#0c100f', cream = '#faf8ed', front = light ? cream : '#2d3534', ink = light ? black : cream;
+    const metallic = light ? '#e2e2d9' : '#56625d', black = '#1c2625', rim = light ? '#777f79' : '#0c100f', cream = '#faf8ed', ink = light ? black : cream;
     const lift = tabletop ? .105 : .034;
     if (!g.canvas.classList?.contains('symbol')) {
       g.save();
