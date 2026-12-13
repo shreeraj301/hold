@@ -1,6 +1,7 @@
 type Tone = OscillatorType;
 
 export function createAudio() {
+  let disposed = false;
   let ctx: AudioContext | null = null;
   let master: GainNode | null = null;
   let sfx: GainNode | null = null;
@@ -14,6 +15,7 @@ export function createAudio() {
   const last = new Map<string, number>();
 
   function ensure() {
+    if (disposed) return null;
     if (ctx) return ctx;
     const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!Ctor) return null;
@@ -152,9 +154,9 @@ export function createAudio() {
     const audio = ensure();
     if (!audio || !music || bedNodes.length > 0) return;
     const voicesBed: Array<[number, OscillatorType, number]> = [
-      [98, "sine", 0.5],
-      [146.8, "triangle", 0.28],
-      [196, "sine", 0.18],
+      [110, "sine", 0.25],
+      [164.81, "sine", 0.14],
+      [220.32, "sine", 0.114], [329.62, "sine", 0.051],
     ];
     for (const [freq, type, level] of voicesBed) {
       const osc = audio.createOscillator();
@@ -189,11 +191,17 @@ export function createAudio() {
   }
 
   return {
+    start(){blip('open',294,.21,'sine',.064,294);window.setTimeout(()=>blip('open2',440,.29,'sine',.042,440),90)},
+    choose(k:string){let n=({needle:659,lance:494,bloom:330,drift:440} as Record<string,number>)[k];blip('choice',n,.122,'sine',.042,n*.995,.018);grit('sel',.036,.025,2700,.018)},
+    lift(){blip("lift",493,.14,"sine",.053,659);window.setTimeout(()=>blip("step",988,.18,"sine",.033,988),72)},
+    core(){blip("boss",116,.92,"triangle",.1,44);blip("res",220,.74,"sine",.049,110);grit("rumble",.57,.055,130)},
+    effects(on: boolean){if(sfx)sfx.gain.value=on?1:0},
     unlock,
     resume,
     setMuted,
     bed,
     stop() {
+      disposed = true;
       bedOn = false;
       const oscs = bedNodes.splice(0);
       const gains = bedGains.splice(0);
@@ -217,12 +225,12 @@ export function createAudio() {
       grit("ui-n", 0.03, 0.02, 1800, 0.02);
     },
     place() {
-      blip("place", 240, 0.1, "sine", 0.06, 120, 0.02);
-      blip("place-h", 720, 0.06, "triangle", 0.03, 480, 0.02);
+      blip("place", 246, 0.126, "sine", 0.085, 91, 0.02);
+      blip("place-h", 740, 0.098, "triangle", 0.023, 493, 0.02);
     },
     shot(kind: string) {
       if (kind === "needle") {
-        blip("needle", 1760, 0.03, "square", 0.016, 980, 0.035);
+        blip("needle", 1320, 0.056, "triangle", 0.009, 980, 0.035);
         grit("needle-n", 0.02, 0.03, 3200, 0.03);
       } else if (kind === "lance") {
         blip("lance", 180, 0.16, "sine", 0.07, 62, 0.05);
@@ -245,7 +253,7 @@ export function createAudio() {
         grit("core-n", 0.22, 0.06, 200, 0.04);
         return;
       }
-      blip("kill", 920, 0.07, "sine", 0.04, 460, 0.028);
+      blip("kill", 988, 0.105, "sine", 0.028, 872, 0.028);
       grit("kill-n", 0.04, 0.025, 1400, 0.028);
     },
     leak() {

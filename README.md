@@ -1,27 +1,38 @@
 # Hold
 
-A tower defense on a fixed route. Four instruments, twelve waves.
+A tower defense game on a winding route. Four instruments, twelve waves.
 
-Gold from what you break, lives from what gets through.
-
-![A wave crossing the field in Hold](docs/demo.gif)
-
-Play the live field: https://hold-six.vercel.app
+[Play Hold](https://hold-six.vercel.app) · [Download the standalone edition](https://github.com/shreeraj301/hold/raw/main/standalone/Hold-Edition.html)
 
 ## Run
 
 ```bash
-npm install && npm start
+npm ci
+npm start
 ```
 
-Then open http://localhost:8080.
+Open http://localhost:8080. Use `npm run lint`, `npm run typecheck`, `npm test` and `npm run build` for the repository checks.
 
 ## Play
 
-- **Start** opens a field, sends the next wave, or runs it back.
-- **End** closes the field and keeps the score.
-- Plant off the route. The ribbon itself is closed.
-- Send a wave before the clock for an early bonus.
-- The sun and moon switch between the dark field and paper light.
+- Choose **Play** to bring the tabletop into plan view. Open the field guide for instrument and enemy demonstrations.
+- Select an instrument and point at a free cell. The highlighted parts of the route show exactly where it can reach. Tap or drag on a touchscreen and confirm to place.
+- Select a placed instrument to compare upgrades, choose a target priority or sell it. Drift slows everything in its radius.
+- Send each wave early for 15 extra gold. Survive all twelve to win.
+- Pause to restart, end a run or adjust settings. Leaving the tab pauses the field.
+- Review your final field, stops, lives lost, instrument performance and score after a run.
 
-Keys: `1-4` choose an instrument, Space sends or pauses, Esc clears a selection, Delete sells.
+## Keyboard
+
+| Key | Action |
+| --- | --- |
+| 1–4 | Choose an instrument |
+| Arrow keys | Move the grid cursor |
+| Enter | Place or inspect |
+| Space | Play, send a wave or pause |
+| P / F | Pause or resume / change speed |
+| Esc | Cancel or go back |
+| Delete | Review a sale |
+| ? | Field guide |
+
+The Paper and Graphite themes, sound options and records are local to the browser. The downloadable HTML includes the fonts and runs without a development server. Browser storage for local files can differ from storage on the live site.

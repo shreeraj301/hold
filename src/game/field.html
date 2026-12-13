@@ -1,0 +1,14 @@
+<div id="shell">
+<header>
+<div class="identity"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><path fill="currentColor" d="M0 2h9v13h15v9H0zM40 38h-9V25H16v-9h24zM0 26h9v12H0zM31 2h9v12h-9z"/></svg><span class="field micro">Field 01 <i>/</i> Ribbon</span><b class="inRun">Hold</b></div>
+<div class="hud inRun"><div class="waveNo"><span>Wave</span> <b id="wave">01</b><em> / 12</em></div><div id="strip"></div><div class="measure life" aria-label="Lives" title="Lives"><span data-icon="heart"></span><b id="life">18</b></div><div class="measure gold" aria-label="Gold" title="Gold"><span data-icon="coin"></span><b id="gold">125</b></div></div>
+<nav><button class="icon" id="sound" data-act="sound" aria-label="Mute"></button><button class="icon" id="theme" data-act="theme" aria-label="Switch theme"></button><button class="icon" data-act="settings" data-icon="settings" aria-label="Settings" title="Settings"></button><button class="small inRun" id="speed" data-act="speed" title="Change speed (F)">1×</button><button class="icon inRun" data-icon="pause" data-act="pause" title="Pause (P)" aria-label="Pause"></button></nav>
+</header>
+<main>
+<section id="intro"><div class="eyebrow micro"><span></span>Tower defense</div><h1>Hold<span>.</span></h1><p>Four instruments. Twelve waves.<br>Keep the route secure.</p><div class="actions"><button data-act="play" class="primary">Play <span data-icon="arrow"></span></button><button data-act="guide" class="secondary"><span data-icon="book"></span> Field guide</button></div><div id="best" class="micro"></div></section>
+<section id="arena"><div id="mobileWave"></div><div id="plate"><div id="alert" role="status"></div><div id="lens"></div><canvas id="board" tabindex="-1" role="application" aria-label="Ribbon field. Arrow keys to move, Enter to place or inspect."></canvas></div><div class="inRun" id="caption"><div id="hint" role="status"></div><button class="link" data-act="guide" aria-label="Field guide"><span data-icon="book"></span> <span>Field guide</span></button></div></section>
+<aside class="inRun"><section id="rack"></section><section id="forecast"></section></aside>
+</main>
+<footer><div id="legend"></div><button id="demoSwitch" class="micro" data-act="demo"></button></footer>
+</div>
+<dialog id="dialog" aria-labelledby="dialogTitle"></dialog><div class="assist" aria-live="polite" id="announce"></div>

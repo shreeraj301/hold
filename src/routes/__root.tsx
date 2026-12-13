@@ -13,9 +13,9 @@ export const Route = createRootRoute({
       { title: APP_NAME },
       {
         name: "description",
-        content: "Hold the route. A tower defense for dark fields and paper-light ones.",
+        content: "Four instruments. Twelve waves. Hold the route in this tabletop tower defense game.",
       },
-      { name: "theme-color", content: "#090909" },
+      { name: "theme-color", content: "#f3f1e9" },
     ],
     links: [
       { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },
@@ -39,3 +39,4 @@ export const Route = createRootRoute({
     </html>
   ),
 });
+

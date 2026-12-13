@@ -2,6 +2,13 @@
 @import "@fontsource-variable/inter/wght.css";
 @import "tailwindcss";
 
+@font-face {
+  font-family: "Commit Mono";
+  src: url("./game/fonts/CommitMono.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 @theme {
   --font-display: "Mona Sans Variable", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
@@ -65,7 +72,7 @@
 
   body {
     margin: 0;
-    background: var(--color-canvas);
+    background: #f3f1e9;
     color: var(--color-ink);
     font-family: var(--font-sans);
     font-feature-settings: "cv01" 1, "cv05" 1, "cv09" 1, "cv11" 1, "ss03" 1, "ss07" 1;
@@ -155,3 +162,4 @@
     transition-duration: 0.01ms !important;
   }
 }
+
