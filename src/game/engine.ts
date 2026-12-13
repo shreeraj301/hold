@@ -1745,8 +1745,9 @@ export function createGame(body: HTMLDivElement) {
   function accept(cell:Cell|null) {
     if (!can() || !cell) return;
     if (placing) {
-      if (placeBlock(cell)) {
-        tell(placeBlock(cell));
+      const reason = placeBlock(cell);
+      if (reason) {
+        tell(reason);
         return;
       }
       const keep = !!keyCell, name = TOWERS[placing].name;
@@ -2366,7 +2367,7 @@ export function createGame(body: HTMLDivElement) {
     anim.onfinish = cleanup;
     transition.oncancel = cleanup;
     preview.setAttribute('aria-hidden', 'true');
-    body.querySelector<HTMLElement>('aside').animate([
+    body.querySelector<HTMLElement>('aside')?.animate([
       {
         opacity: 0,
         transform: 'translateY(10px)'
