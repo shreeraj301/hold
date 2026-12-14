@@ -1,3 +1,22 @@
+import sequences from "./tracks.json";
+type Clip = {
+  tick: number;
+  lives: number;
+  leaks: number;
+  kills: number;
+  frames: [number, [number, number, number, number][], number][];
+  events: [number, string, number, number, number, number, number[]?][];
+};
+type Puzzle = {
+  candidates: string[];
+  fixed: { piece: TowerKind; cell: string }[];
+  finalPiece: TowerKind;
+  clips: Record<string, Clip>;
+  field: string;
+  wave: number;
+  answer: { cell: string };
+};
+const tracks = sequences as unknown as Puzzle[];
 import { createAudio, type AudioBus } from "./audio";
 import {
   EARLY_BONUS,
@@ -34,6 +53,8 @@ type Paint = string | CanvasGradient;
 export function createGame(body: HTMLDivElement) {
   const root = body.getRootNode() as ShadowRoot;
   type Parts = {
+    table: HTMLCanvasElement;
+    seek: HTMLInputElement;
     board: HTMLCanvasElement;
     example: HTMLCanvasElement;
     finalMap: HTMLCanvasElement;
@@ -52,7 +73,9 @@ export function createGame(body: HTMLDivElement) {
     theme: "paper",
     sound: true,
     fx: true,
-    ambient: false,
+    ambient: true,
+    profile: 0,
+    mix: [0.86, 0.57, 0.72],
     motion: less.matches,
     contrast: false,
     shake: false,
@@ -74,6 +97,15 @@ export function createGame(body: HTMLDivElement) {
       /* Private window. */
     }
   }
+  if (!Array.isArray(pref.mix) || pref.mix.length !== 3) pref.mix = [0.86, 0.57, 0.72];
+  pref.mix = pref.mix.map((v) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0)));
+  if (!pref.fx) pref.mix[0] = 0;
+  if (!pref.ambient) {
+    pref.mix[1] = 0;
+    pref.mix[2] = 0;
+  }
+  pref.fx = pref.ambient = true;
+  if (![0, 1, 2].includes(pref.profile)) pref.profile = 0;
   const glyphs: Record<string, string> = {
     fields: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
     practice: "M12 4a8 8 0 1 1-.01 0M12 9a3 3 0 1 1-.01 0M12 2v4m0 12v4M2 12h4m12 0h4",
@@ -193,6 +225,7 @@ export function createGame(body: HTMLDivElement) {
   function loadField(id: number) {
     highlighted = "";
     fieldId = id;
+    artLayer = undefined;
     path = layouts[id];
     points = current().turns.flatMap(([x, y]) => [x + 0.5, y + 0.5]);
     exhibit = current().display.map(([k, x, y]) => [k, x + 0.5, y + 0.5]);
@@ -357,6 +390,22 @@ export function createGame(body: HTMLDivElement) {
       (saved
         ? btn("fresh", "New run", "secondary")
         : btn("guide", icon("book") + "Field guide", "secondary"));
+    if (mode === "practice") {
+      const z = tracks[fieldId];
+      if (!freeSetup) {
+        $("setup").innerHTML =
+          '<div class="brief"><span>Wave ' +
+          padWave(z.wave) +
+          "</span><i></i><span>" +
+          cap(z.finalPiece) +
+          "</span><i></i><span>" +
+          icon("heart") +
+          " 18</span></div>";
+      }
+      $("startButtons").innerHTML = freeSetup
+        ? btn("play", "Play", "primary") + btn("free", "One move", "secondary")
+        : btn("puzzle", "One move", "primary") + btn("free", "Free play", "secondary");
+    }
     $("best").innerHTML =
       mode === "practice"
         ? ""
@@ -392,13 +441,18 @@ export function createGame(body: HTMLDivElement) {
         : fields
             .map((entry, id) => {
               const stats = readRecord("hold-field-v3-" + id, id);
-              const state = stats.perfect
-                ? "Perfect"
-                : stats.checkpoint
-                  ? "Wave " + (stats.checkpoint.waveIndex + 1)
-                  : stats.bestWave
-                    ? stats.bestWave + "/12"
-                    : "";
+              const state =
+                mode === "practice" && !freeSetup
+                  ? isSolved(id)
+                    ? "Perfect"
+                    : ""
+                  : stats.perfect
+                    ? "Perfect"
+                    : stats.checkpoint
+                      ? "Wave " + (stats.checkpoint.waveIndex + 1)
+                      : stats.bestWave
+                        ? stats.bestWave + "/12"
+                        : "";
               return btn(
                 "field-" + id,
                 diagram(id) +
@@ -421,10 +475,17 @@ export function createGame(body: HTMLDivElement) {
             })
             .join("");
     resize();
+    if (mode === "fields" && storedPrint())
+      $("best").innerHTML += btn(
+        "collection",
+        icon("share"),
+        "icon",
+        'aria-label="Save best board" title="Save best board"',
+      );
     if (animate && !reduceMotion)
       canvas.animate(
         [
-          { opacity: 0.32, transform: "translateY(7px)" },
+          { opacity: 0.52, transform: "translateY(5px) scale(.987)" },
           { opacity: 1, transform: "none" },
         ],
         { duration: 230, easing: "ease-out" },
@@ -479,7 +540,7 @@ export function createGame(body: HTMLDivElement) {
     lastTrial = null;
     loadField(id);
     budget = defaultBudget(practiceWave);
-    audio.ui();
+
     prepMenu(true);
   }
   function prepareRun(resume: boolean) {
@@ -650,6 +711,7 @@ export function createGame(body: HTMLDivElement) {
   const killEnemy = (enemy: Enemy) => {
     if (!enemy.alive) return;
     fracture(enemy);
+    hitMark(enemy.x, enemy.y, enemy.kind, enemy.ang, true);
     enemy.alive = false;
     gold += enemy.gold;
     goldEarned += enemy.gold;
@@ -662,7 +724,8 @@ export function createGame(body: HTMLDivElement) {
       enemyColor[enemy.kind],
       enemy.kind === "core" ? 2.4 : 1.5,
     );
-    audio.kill(enemy.kind === "core");
+    if (enemy.kind === "core") rememberCue("finish", enemy.x);
+    audio.kill(enemy.kind === "core", enemy.x);
     trauma = Math.min(1, trauma + (enemy.kind === "core" ? 0.55 : 0.07));
     punch(enemy.kind === "core" ? 0.08 : 0.032);
   };
@@ -679,12 +742,17 @@ export function createGame(body: HTMLDivElement) {
   const leak = (enemy: Enemy): boolean => {
     if (!enemy.alive) return false;
     enemy.alive = false;
-    losses.push({ kind: enemy.kind, wave: waveIndex + 1, n: Math.min(lives, enemy.leak) });
+    losses.push({
+      kind: enemy.kind,
+      wave: waveIndex + 1,
+      n: Math.min(lives, enemy.leak),
+    });
     lives -= enemy.leak;
     leaks += 1;
     gateFlash = 1;
     trauma = Math.min(1, trauma + (enemy.kind === "core" ? 0.85 : 0.42));
-    audio.leak();
+    rememberCue("gate", enemy.x);
+    audio.leak(enemy.x);
     if (lives <= 0) {
       lives = 0;
       phase = "defeat";
@@ -756,7 +824,8 @@ export function createGame(body: HTMLDivElement) {
     });
     tower.recoil = 1;
     trace(tower, tx, ty);
-    audio.shot(tower.kind);
+    rememberCue(tower.kind, tower.x, tx);
+    audio.shot(tower.kind, tower.x, tx);
   };
 
   const explode = (shot: Shot) => {
@@ -786,7 +855,10 @@ export function createGame(body: HTMLDivElement) {
     }
     trauma = Math.min(1, trauma + (shake ? 0.16 : 0));
     punch(0.045);
-    audio.explode();
+    hitMark(shot.x, shot.y, "bloom", 0);
+    rememberCue("impact", shot.x);
+    audio.explode(shot.x);
+    if (!reduceMotion) petals.push([shot.x, shot.y, simTime]);
   };
 
   const sweepHit = (x0: number, y0: number, x1: number, y1: number, enemy: Enemy) => {
@@ -824,13 +896,17 @@ export function createGame(body: HTMLDivElement) {
     }
     if (hits > 0) {
       tower.pulse = 1;
-      audio.shot("drift");
+      rememberCue("drift", tower.x, tower.x, hits);
+      audio.shot("drift", tower.x, tower.x, hits);
     }
     return hits;
   };
 
   const beginWave = (early: boolean) => {
     if (phase !== "prep") return;
+    tape.length = 0;
+    liveCues.length = 0;
+    showTimes = false;
     checkpointNow();
     if (early && prepEndsAt - simTime > 0.35) {
       gold += EARLY_BONUS;
@@ -840,7 +916,10 @@ export function createGame(body: HTMLDivElement) {
     queue = [];
     for (const group of groups) {
       for (let i = 0; i < group.count; i++) {
-        queue.push({ kind: group.kind, at: simTime + group.delay + i * group.interval });
+        queue.push({
+          kind: group.kind,
+          at: simTime + group.delay + i * group.interval,
+        });
       }
     }
     queue.sort((a, b) => a.at - b.at);
@@ -928,13 +1007,14 @@ export function createGame(body: HTMLDivElement) {
       invested: spec.cost,
     });
     burst(x, y, 8, palette.ink, 1.1);
-    audio.place();
+    audio.place(x);
     push(true);
     return true;
   };
 
   const step = (dt: number) => {
     simTime += dt;
+    if (shine.length) shine = shine.filter((e) => simTime - e.t < 0.52);
     if (phase === "prep" && simTime >= prepEndsAt) beginWave(false);
     if (phase === "wave") {
       while (qIndex < queue.length && queue[qIndex].at <= simTime) {
@@ -1019,6 +1099,7 @@ export function createGame(body: HTMLDivElement) {
         }
         if (best) {
           shot.alive = false;
+          hitMark(best.x, best.y, shot.kind, Math.atan2(shot.vy, shot.vx));
           hurt(best, shot.damage, shot.pierce, shot.kind);
           burst(best.x, best.y, 4, shot.kind === "lance" ? palette.violet : palette.ink, 1);
         } else if (shot.ttl <= 0) shot.alive = false;
@@ -1257,28 +1338,47 @@ export function createGame(body: HTMLDivElement) {
       corners(g, c + 0.03, r + 0.03, 0.94, tint);
       if (blocked) line(g, [c + 0.36, r + 0.36, c + 0.64, r + 0.64], tint, 0.05);
     }
-    if (!reduceMotion) drawTraces(g);
+    if (!reduceMotion) {
+      drawTraces(g);
+      petals = petals.filter((p) => simTime - p[2] < 0.22);
+      for (const [x, y, t] of petals) bloomMarks(g, x, y, (simTime - t) / 0.22);
+    }
     for (const t of towers) {
       const z = !reduceMotion && t.id === flashId ? Math.max(0, 1 - (uiTime - flashAt) / 0.28) : 0;
       if (t.id === selectedId) ring(g, t.x, t.y, 0.545, color.mint, 0.04);
       if (z > 0) ring(g, t.x, t.y, 0.48 + (1 - z) * 0.39, color.mint + alpha(z), 0.045);
-      if (t.pulse > 0 && !reduceMotion)
-        ring(g, t.x, t.y, 0.45 + 1.4 * (1 - t.pulse), color.drift + alpha(t.pulse), 0.035);
+      if (t.pulse > 0 && !reduceMotion) driftMarks(g, t.x, t.y, (1 - t.pulse) / 0.448);
       piece(
         g,
         t.kind,
         t.x,
-        t.y,
-        t.kind === "drift" && !reduceMotion ? simTime * 0.48 : t.aim,
-        0.94 + 0.12 * z,
+        t.y - (z > 0.5 ? 0.26 * (2 * z - 1) ** 3 : 0),
+        t.kind === "drift" && !reduceMotion
+          ? simTime * 0.48
+          : lerpAngle(prior.get(t)?.[0] ?? t.aim, t.aim, fraction),
+        0.96 + 0.09 * z * Math.cos(8 * (1 - z)),
         reduceMotion ? 0 : t.recoil,
         t.dmgRank + t.rateRank,
       );
     }
-    for (const e of alertShown
+    if (soldPiece && !reduceMotion) {
+      const t = soldPiece.p,
+        v = round((uiTime - soldPiece.time) / 0.21, 0, 1);
+      if (v < 1) {
+        g.save();
+        g.globalAlpha = 1 - v;
+        piece(g, t.kind, t.x, t.y + v * 0.11, t.aim + v * 0.4, 1 - v * 0.83);
+        g.restore();
+      } else soldPiece = undefined;
+    }
+    for (const live of alertShown
       ? [...enemies].sort((a, b) => Number(a.kind === "core") - Number(b.kind === "core"))
       : enemies) {
-      if (!e.alive) continue;
+      if (!live.alive) continue;
+      const e = {
+        ...live,
+        ...motion(mixNum(prior.get(live)?.[0] ?? live.s, live.s, fraction)),
+      };
       if (e.kind === "core") bossAura(g, e);
       unit(
         g,
@@ -1288,6 +1388,8 @@ export function createGame(body: HTMLDivElement) {
         e.ang,
         reduceMotion ? 1 : 1 - e.born * 1.45,
         reduceMotion ? 0 : e.flash,
+        e.hp / e.maxHp,
+        simTime + (fraction - 1) * STEP,
       );
       const r = e.radius + 0.11;
       if (e.slowMul < 1) ring(g, e.x, e.y, r, color.drift, 0.035);
@@ -1300,11 +1402,19 @@ export function createGame(body: HTMLDivElement) {
     }
     for (const b of shots) {
       if (!b.alive) continue;
-      line(g, [b.x - b.vx * 0.024, b.y - b.vy * 0.024, b.x, b.y], color[b.kind], 0.066);
-      ring(g, b.x, b.y, b.kind === "bloom" ? 0.12 : 0.067, color[b.kind]);
+      const prev = prior.get(b);
+      dart(
+        g,
+        b.kind,
+        mixNum(prev?.[0] ?? b.x, b.x, fraction),
+        mixNum(prev?.[1] ?? b.y, b.y, fraction),
+        Math.atan2(b.vy, b.vx),
+        simTime,
+      );
     }
     if (!reduceMotion) {
-      shards(g);
+      for (const e of shine)
+        contact(g, e.x, e.y, e.k, (simTime - e.t) / (e.broken ? 0.42 : 0.21), e.ang, e.broken);
       for (const p of particles) {
         if (!p.ring) continue;
         g.globalAlpha = round(p.life / p.max, 0, 1);
@@ -1360,18 +1470,17 @@ export function createGame(body: HTMLDivElement) {
     }
     unit(g, td ? "runner" : (k as EnemyKind), x, a, 0, td ? 1.1 : 1.84);
   }
+  let petals: number[][] = [];
   let light = true,
     tabletop = false,
     arrival = -100,
-    trails: { k: TowerKind; x: number; y: number; u: number; v: number; time: number }[] = [],
-    fragments: {
+    trails: {
+      k: TowerKind;
       x: number;
       y: number;
-      a: number;
-      t: number;
-      k: EnemyKind;
+      u: number;
       v: number;
-      size: number;
+      time: number;
     }[] = [],
     historyRows: { loss: number; stops: number }[] = [],
     highlighted = "",
@@ -1379,6 +1488,7 @@ export function createGame(body: HTMLDivElement) {
   const tilt = -0.315,
     squash = 0.735;
   function skin(p: boolean) {
+    if (light !== p) artLayer = undefined;
     light = p;
     Object.assign(
       color,
@@ -1519,6 +1629,8 @@ export function createGame(body: HTMLDivElement) {
       metal(g, 0, 0, 0.48, light ? "#fbfaf5" : "#7d8a84", metallic),
       light ? "#ffffff" : "#7e8783",
     );
+    ring(g, 0, 0, 0.457, "#ffffff90", 0.017, 3.35, 5.79);
+    ring(g, 0, 0, 0.468, "#15181780", 0.019, 0.32, 2.55);
     ring(g, 0, 0, 0.42, black, 0.026);
     for (let i = 0; i < 24; i++) {
       g.rotate(tau / 24);
@@ -1596,60 +1708,488 @@ export function createGame(body: HTMLDivElement) {
     g.restore();
     if (ranks) {
       at(g, x, y, 0, scale);
+      for (let i = 0; i < ranks; i++)
+        ring(g, 0, 0, 0.453, "#e8b156", 0.055, 3.08 + i * 0.53, 3.49 + i * 0.53);
       box(g, -0.066 * ranks, 0.346, ranks * 0.132, 0.139, 0.06, black);
       for (let i = 0; i < ranks; i++)
         ring(g, (i - (ranks - 1) / 2) * 0.13, 0.416, 0.038, "#f7d474");
       g.restore();
     }
   }
-  function unit(g: G, k: EnemyKind, x: number, y: number, a = 0, scale = 1, flash = 0) {
+  function glint(g: G, x: number, y: number, r: number, hue: string, opacity: number) {
+    if (reduceMotion || lowDetail || opacity <= 0) return;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, hue + alpha(opacity));
+    gr.addColorStop(0.45, hue + alpha(opacity * 0.4));
+    gr.addColorStop(1, hue + "00");
+    g.fillStyle = gr;
+    g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  function dart(g: G, k: TowerKind, x: number, y: number, a: number, clock: number, dist = 2) {
+    const c = color[k],
+      small = g.getTransform().a < 30 ? 1.2 : 1;
+    at(g, x, y, a, small);
+    const tip = Math.min(Math.max(dist, 0.04), k === "lance" ? 1.24 : 0.46);
+    if (k === "needle") {
+      line(g, [-tip, 0, 0, 0], light ? "#17222050" : "#fff2cc62", 0.028);
+      line(g, [-0.18, 0.017, 0.047, 0.017], "#182020", 0.102);
+      line(g, [-0.17, -0.013, 0.039, -0.013], light ? "#788381" : "#ffe4ad", 0.063);
+      line(g, [-0.14, -0.032, 0.028, -0.032], "#ffffff", 0.023);
+      ring(g, 0.046, 0, 0.039, "#ffd89a");
+    } else if (k === "lance") {
+      glint(g, 0, 0, 0.49, "#a186ff", 0.48);
+      line(
+        g,
+        [-tip, 0, -0.14, -0.065, 0.08, 0, -0.14, 0.065],
+        null,
+        0,
+        true,
+        light ? "#7660d478" : "#ac8cff8a",
+      );
+      line(g, [-tip, 0, 0.062, 0], c, 0.051);
+      line(g, [-tip * 0.52, 0, 0.04, 0], "#fff9ff", 0.026);
+      line(g, [-0.22, 0, -0.06, -0.085, 0.12, 0, -0.06, 0.085], c, 0.034, true, "#fffaff");
+    } else {
+      glint(g, 0, 0, 0.42, "#ff7530", 0.39);
+      ring(g, 0.022, 0.047, 0.158, "#2215083a");
+      ring(g, 0, 0, 0.152, "#722911");
+      ring(g, 0, 0, 0.126, metal(g, 0, 0, 0.14, "#fff3ad", "#ef4d12"));
+      for (let q = 0; q < 3; q++) {
+        const a = (q * tau) / 3 + (reduceMotion ? 0 : clock * 9);
+        ring(g, 0, 0, 0.101, "#ac350b", 0.041, a, a + 1.58);
+      }
+      ring(g, -0.032, -0.039, 0.046, "#fff7c4");
+    }
+    g.restore();
+  }
+  function contact(g: G, x: number, y: number, k: string, u: number, a = 0, broken = false) {
+    if (reduceMotion || u < 0 || u >= 1) return;
+    const hue = color[k] || color.mint,
+      r = k === "core" ? 1.54 : 1;
+    g.save();
+    g.translate(x, y);
+    g.scale(r, r);
+    g.rotate(a);
+    const fade = (1 - u) ** 2;
+    glint(g, 0, 0, 0.55 + u * 0.35, hue, fade * 0.57);
+    if (u < 0.32) ring(g, 0, 0, 0.12 * (1 - u / 0.32), "#fff6cb");
+    if (broken || k === "bloom")
+      ring(g, 0, 0, 0.15 + Math.sqrt(u) * 0.58, hue + alpha(fade * 0.85), 0.027);
+    const n = lowDetail ? 2 : k === "bloom" ? 7 : k === "core" ? 14 : broken ? 6 : 3;
+    for (let j = 0; j < n; j++) {
+      const an = broken || k === "bloom" ? (j * tau) / n : (j - 1) * 0.59;
+      const d = (0.29 + ((j * 7) % 11) * 0.033) * (1 - (1 - u) ** 3) * (broken ? 1.44 : 1);
+      at(
+        g,
+        d * Math.cos(an),
+        d * Math.sin(an) + u * u * 0.19,
+        an + u * (j % 2 ? 2 : -1),
+        1 - 0.66 * u,
+      );
+      g.globalAlpha = 1 - u * u;
+      const tint = j % 3 ? hue : light ? "#786043" : "#fff3b2";
+      if (k === "runner") ring(g, 0, 0, 0.069, tint, 0.047, -1.12, 1.1);
+      else if (k === "plate") box(g, -0.065, -0.045, 0.126, 0.09, 0.018, tint, "#ffffffaa", 0.014);
+      else if (k === "wisp" || broken)
+        line(g, [-0.086, -0.035, 0.095, 0, -0.048, 0.049], null, 0, true, tint);
+      else line(g, [-0.084, 0, 0.044, 0], tint, 0.036);
+      g.restore();
+    }
+    g.restore();
+  }
+  function unit(
+    g: G,
+    k: EnemyKind,
+    x: number,
+    y: number,
+    a = 0,
+    scale = 1,
+    flash = 0,
+    hp = 1,
+    time = demoTime,
+  ) {
     at(g, x, y, 0, scale);
-    const c = flash ? color.ink : color[k],
-      edge = light ? "#342c26" : "#111715",
-      face = light ? "#fff4dc" : "#1a2420";
-    const d = tabletop ? 0.126 : 0.04;
+    const c = color[k],
+      edge = "#1a2122",
+      face = light ? "#ffeacf" : "#273536",
+      t = reduceMotion ? 0 : time,
+      d = tabletop ? 0.132 : 0.061;
+    const size = k === "core" ? 0.53 : k === "plate" ? 0.333 : 0.222;
+    ring(g, 0.05, 0.071, size, "#09121039");
+    ring(g, 0.042, 0.04, size * 0.96, "#090f1540");
     if (k === "runner") {
-      ring(g, 0.04, 0.06, 0.233, "#00000032");
-      cylinder(g, 0.207, d, "#9e3720", c, "#ec6435");
-      ring(g, 0, 0, 0.111, "#ffbc89", 0.025);
-      ring(g, 0, 0, 0.058, "#76321d");
+      cylinder(g, 0.209, d, "#893416", metal(g, 0, 0, 0.214, "#ffad72", "#df4115"), "#d4441d");
+      ring(g, 0, 0, 0.126, "#ffe5bf", 0.024);
+      ring(g, 0, 0, 0.069, "#7a341e");
+      ring(g, -0.019, -0.019, 0.028, "#ffd896");
+      const aa = t * 2.3 + x * 0.4;
+      ring(g, 0, 0, 0.169, "#fff6c7", 0.032, aa, aa + 0.94);
     } else if (k === "plate") {
-      box(g, -0.259, -0.219, 0.59, 0.58, 0.097, "#00000038");
       g.rotate(a);
-      box(g, -0.287, -0.278, 0.574, 0.556, 0.08, edge);
+      box(g, -0.3, -0.279, 0.6, 0.586, 0.079, edge);
       g.rotate(-a);
       level(g, d);
       g.rotate(a);
-      box(g, -0.266, -0.253, 0.532, 0.506, 0.065, c, edge, 0.028);
-      box(g, -0.141, -0.145, 0.263, 0.29, 0.036, null, face, 0.038);
-      line(g, [0.182, -0.125, 0.182, 0.125], face, 0.026);
+      box(
+        g,
+        -0.28,
+        -0.27,
+        0.56,
+        0.52,
+        0.06,
+        metal(g, 0, 0, 0.28, light ? "#829390" : "#ffffee", light ? "#263635" : "#8a938f"),
+        edge,
+        0.027,
+      );
+      box(g, -0.208, -0.201, 0.394, 0.39, 0.039, c, face, 0.018);
+      for (let i = 0; i < 3; i++) {
+        if (hp > i * 0.29)
+          line(g, [-0.111, -0.115 + i * 0.11, 0.096, -0.115 + i * 0.11], face, 0.045);
+        else
+          line(
+            g,
+            [
+              -0.15,
+              -0.12 + i * 0.09,
+              -0.05,
+              -0.16 + i * 0.1,
+              0.024,
+              -0.09 + i * 0.11,
+              0.21,
+              -0.18 + i * 0.1,
+            ],
+            edge,
+            0.024,
+          );
+      }
     } else if (k === "core") {
-      g.rotate(a);
-      for (let i = 0; i < 6; i++) {
+      glint(g, 0, 0, 0.98, "#fc5222", 0.21);
+      cylinder(g, 0.478, d, edge, metal(g, 0, 0, 0.47, "#6e3b29", "#251e1e"), "#150e0e");
+      g.rotate(t * 0.26);
+      for (let j = 0; j < 6; j++) {
         g.rotate(tau / 6);
+        const lost = j >= Math.ceil(hp * 6);
+        const top = lost ? "#743d31" : metal(g, 0, 0, 0.4, "#ffbe67", "#ec3916");
         line(
           g,
-          [0.208, -0.09, 0.44, -0.19, 0.49, 0.025, 0.406, 0.192, 0.208, 0.091],
+          [0.216, -0.092, 0.405, -0.183, 0.482, 0, 0.405, 0.183, 0.216, 0.092],
           edge,
-          0.044,
+          0.033,
           true,
-          c,
+          top,
         );
-        line(g, [0.32, -0.069, 0.32, 0.063], face, 0.026);
+        line(g, [0.258, -0.066, 0.378, -0.115, 0.418, 0], lost ? "#bb5436" : "#ffecb4", 0.023);
+        if (lost) line(g, [0.244, 0, 0.318, 0.04, 0.348, -0.02, 0.457, 0.022], edge, 0.04);
       }
-      ring(g, 0, 0, 0.216, edge);
-      ring(g, 0, 0, 0.14, "#ffd69a");
-      ring(g, 0, 0, 0.081, "#e53b15");
+      ring(g, 0, 0, 0.224, "#161c1b");
+      g.rotate(-t * 1.76);
+      for (let j = 0; j < 3; j++)
+        ring(g, 0, 0, 0.168, "#ffe7ae", 0.046, (j * tau) / 3, (j * tau) / 3 + 1.59);
+      ring(g, 0, 0, 0.111, "#fe561c");
+      ring(g, 0, 0, 0.057 + 0.017 * Math.sin(5 * t), "#fffada");
     } else {
       g.rotate(a);
-      const p =
-        k === "swift"
-          ? [-0.23, -0.23, 0.291, 0, -0.23, 0.23, -0.106, 0]
-          : [-0.21, 0, 0, -0.18, 0.21, 0, 0, 0.18];
-      line(g, p, edge, 0.036, true, c);
-      if (k === "wisp") ring(g, 0, 0, 0.05, edge);
+      if (k === "swift") {
+        if (!reduceMotion)
+          for (const j of [-1, 1]) line(g, [-0.51, j * 0.105, -0.13, j * 0.12], c + "85", 0.024);
+        line(g, [-0.233, -0.229, 0.31, 0, -0.233, 0.229, -0.106, 0], edge, 0.031, true, c);
+        line(g, [-0.186, -0.167, 0.252, 0, -0.076, -0.008], null, 0, true, "#fff1af");
+        line(g, [-0.12, 0.12, 0.18, 0.024, -0.066, 0.031], null, 0, true, "#c46516");
+      } else {
+        const d = 0.19 + 0.02 * Math.sin(t * 3 + x);
+        line(g, [-0.232, 0, 0, -d, 0.23, 0, 0, d], edge, 0.029, true, c + "dc");
+        line(g, [-0.188, 0, 0, -d + 0.04, 0.13, -0.007], null, 0, true, "#fff2f5ac");
+        ring(g, 0, 0, 0.066, "#86294c");
+        ring(g, -0.014, -0.018, 0.034, "#fff6e9");
+      }
     }
+    if (flash > 0 && !reduceMotion)
+      ring(g, 0, 0, size, "#fffce7" + alpha(Math.min(0.61, flash * 7)));
     g.restore();
+  }
+  type Planted = [TowerKind, number, number, number, number];
+  type Print = {
+    team: Planted[];
+    marks: number[];
+    perfect: boolean;
+    label: string;
+  };
+  type Impact = {
+    x: number;
+    y: number;
+    t: number;
+    k: string;
+    ang: number;
+    broken: boolean;
+  };
+  let lowDetail = false,
+    slowBudget = 0,
+    fraction = 1,
+    shine: Impact[] = [],
+    timeOfCut = 0,
+    playhead = 0,
+    cutPlaying = false,
+    cutBase: HTMLCanvasElement | undefined;
+  let soldPiece: { p: Tower; time: number } | undefined;
+  const prior = new WeakMap<Enemy | Shot | Tower, number[]>();
+  const tape: ReturnType<typeof frameState>[] = [];
+  const mixNum = (a: number, b: number, t: number) => a + (b - a) * t;
+  function mark(g: G, x: number, y: number, r: number, gold: boolean) {
+    ring(g, x + 0.011, y + 0.035, r + 0.024, light ? "#181d1838" : "#0b1011");
+    ring(g, x, y, r, gold ? (light ? "#956221" : "#f6dba8") : color.mint);
+    ring(g, x - 0.01, y - 0.015, r * 0.42, gold ? "#ffefc1" : color.top);
+  }
+  function roster(): Planted[] {
+    return towers.map((t) => [t.kind, t.x, t.y, t.aim, t.rateRank + t.dmgRank]);
+  }
+  const liveCues: [string, number, number, number][] = [];
+  const rememberCue = (key: string, x = 8, dest = x, n = 1) => {
+    if (liveCues.length < 32) liveCues.push([key, x, dest, n]);
+  };
+  function frameState() {
+    return {
+      time: simTime,
+      cues: liveCues.splice(0),
+      team: roster(),
+      actors: enemies
+        .filter((e) => e.alive)
+        .map((e) => [e.kind, e.x, e.y, e.ang, e.hp / e.maxHp, e.slowMul, e.id] as const),
+      moving: shots
+        .filter((s) => s.alive)
+        .map((s) => [s.kind, s.x, s.y, Math.atan2(s.vy, s.vx)] as const),
+      hits: shine.slice(-12),
+      gate: gateFlash,
+    };
+  }
+  function remember() {
+    for (const e of enemies) prior.set(e, [e.s]);
+    for (const s of shots) prior.set(s, [s.x, s.y]);
+    for (const t of towers) prior.set(t, [t.aim]);
+  }
+  function motion(s: number) {
+    const p = samplePath(path, s);
+    if (!reduceMotion) {
+      const a = samplePath(path, s - 0.195),
+        b = samplePath(path, s + 0.195);
+      p.ang = Math.atan2(b.y - a.y, b.x - a.x);
+    }
+    return p;
+  }
+  function hitMark(x: number, y: number, k: string, ang: number, broken = false) {
+    if (reduceMotion) return;
+    shine.push({ x, y, t: simTime, k, ang, broken });
+    if (shine.length > (lowDetail ? 9 : 24)) shine.shift();
+  }
+  function etched(g: G, marks: number[], gold: boolean, p: number) {
+    const start = path.total * (1 - p);
+    if (p > 0) {
+      const foil = g.createLinearGradient(0, 0, 16, 8);
+      for (const [i, col] of (gold
+        ? ["#ab7229", "#f9dba2", "#bc8131", "#ffedbc", "#c49149"]
+        : light
+          ? ["#0a634e", "#3e9c7b", "#066754", "#77bea1", "#066754"]
+          : ["#79cfae", "#bcf8de", "#56bc9b", "#deffe8", "#7ddbb7"]
+      ).entries())
+        foil.addColorStop(i / 4, col);
+      g.beginPath();
+      for (let q = path.total - 0.48; q >= Math.max(0.45, start); q -= 0.074) {
+        const a = samplePath(path, q);
+        g.lineTo(a.x, a.y);
+      }
+      g.strokeStyle = "#191f2130";
+      g.lineWidth = 0.15;
+      g.stroke();
+      g.strokeStyle = foil;
+      g.lineWidth = 0.083;
+      g.stroke();
+      if (p < 1) {
+        const a = samplePath(path, start);
+        glint(g, a.x, a.y, 1.7, gold ? "#ffcb69" : "#5edaba", 0.55);
+        ring(g, a.x, a.y, 0.113, "#fffdd6");
+      }
+    }
+    const bins = new Map<number, number>();
+    for (const q of marks) {
+      if (q < start) continue;
+      const bin = Math.round(q * 5),
+        idx = bins.get(bin) ?? 0;
+      if (idx >= 5) continue;
+      bins.set(bin, idx + 1);
+      const s = samplePath(path, bin / 5),
+        off = [0, 1, -1, 2, -2][idx] * 0.139;
+      mark(
+        g,
+        s.x - Math.sin(s.ang) * off,
+        s.y + Math.cos(s.ang) * off,
+        marks.length > 45 ? 0.055 : 0.083,
+        gold,
+      );
+    }
+  }
+  let artLayer: HTMLCanvasElement | undefined;
+  function podium(c: HTMLCanvasElement, print: Print, progress: number) {
+    if (!artLayer) {
+      artLayer = document.createElement("canvas");
+      artLayer.width = 1880;
+      artLayer.height = 1400;
+      const base = artLayer.getContext("2d")!;
+      base.setTransform(90, 0, 0, 90, 220, 250);
+      tabletop = true;
+      terrain(base, 50, true);
+      tabletop = false;
+    }
+    const g = c.getContext("2d")!,
+      w = c.width,
+      h = c.height;
+    g.resetTransform();
+    g.clearRect(0, 0, w, h);
+    const angle = tilt * progress,
+      s = mixNum(Math.min(w / 17.5, h / 12), Math.min(w / 20.88, h / 13.63), progress);
+    g.translate(w / 2, h / 2 - s * 0.32);
+    g.scale(s, s * mixNum(1, squash, progress));
+    g.rotate(angle);
+    g.translate(-8, -5);
+    g.drawImage(artLayer, -220 / 90, -250 / 90, 1880 / 90, 1400 / 90);
+    tabletop = true;
+    g.lineJoin = g.lineCap = "round";
+    etched(g, print.marks, print.perfect, Math.min(1, progress * 1.12));
+    for (const [k, x, y, a, r] of print.team) piece(g, k, x, y, a, 1.01, 0, r);
+    tabletop = false;
+  }
+  function exportPrint(print: Print) {
+    const c = document.createElement("canvas");
+    c.width = 1800;
+    c.height = 1390;
+    const board = document.createElement("canvas");
+    board.width = 1800;
+    board.height = 1170;
+    podium(board, print, 1);
+    const g = c.getContext("2d")!;
+    g.fillStyle = color.bg;
+    g.fillRect(0, 0, 1800, 1390);
+    g.drawImage(board, 0, 102);
+    g.fillStyle = color.ink;
+    g.font = 'bold 60px "Mona Sans Variable",sans-serif';
+    g.fillText("Hold", 85, 108);
+    g.font = '42px "Commit Mono",monospace';
+    g.textAlign = "right";
+    g.fillText(current().name, 1715, 108);
+    g.fillText(print.label, 1715, 1304);
+    g.textAlign = "left";
+    g.fillStyle = print.perfect ? (light ? "#996719" : "#f6dba8") : color.mint;
+    g.fillText(print.perfect ? "Perfect" : print.marks.length + " stopped", 85, 1304);
+    const link = document.createElement("a");
+    link.href = c.toDataURL();
+    link.download = "Hold-" + current().name + ".png";
+    link.click();
+  }
+  function currentPrint(): Print {
+    return {
+      team: roster(),
+      marks: [...stops],
+      perfect: phase === "victory" && !leaks,
+      label: mode === "practice" ? "Wave " + padWave(waveIndex + 1) : num(score) + " pts",
+    };
+  }
+  function storedPrint(): Print | undefined {
+    try {
+      const p = JSON.parse(localStorage.getItem("hold-imprint-" + fieldId) || "null");
+      if (
+        p &&
+        Array.isArray(p.team) &&
+        Array.isArray(p.marks) &&
+        p.team.length <= 160 &&
+        p.marks.length < 600 &&
+        p.team.every(
+          (v: unknown) =>
+            Array.isArray(v) &&
+            TOWER_ORDER.includes(v[0]) &&
+            v.slice(1).every(Number.isFinite) &&
+            v[4] <= 6,
+        ) &&
+        p.marks.every(Number.isFinite)
+      )
+        return p;
+    } catch {
+      /* Storage is optional. */
+    }
+  }
+  function renderCut() {
+    const c = $("finalMap");
+    if (!c || !tape.length) return;
+    const i = Math.floor(playhead),
+      frame = tape[i],
+      next = tape[Math.min(i + 1, tape.length - 1)],
+      v = playhead - i;
+    if (!cutBase) {
+      cutBase = document.createElement("canvas");
+      cutBase.width = c.width;
+      cutBase.height = c.height;
+      const b = cutBase.getContext("2d")!;
+      b.setTransform(50, 0, 0, 50, 38, 32);
+      terrain(b, 50);
+    }
+    const g = c.getContext("2d")!;
+    g.resetTransform();
+    g.clearRect(0, 0, c.width, c.height);
+    g.drawImage(cutBase, 0, 0);
+    g.setTransform(50, 0, 0, 50, 38, 32);
+    g.lineCap = g.lineJoin = "round";
+    for (const [k, x, y, a, r] of frame.team) piece(g, k, x, y, a, 0.97, 0, r);
+    for (const [k, x, y, a, h, slow, id] of frame.actors) {
+      const n = next.actors.find((e) => e[6] === id);
+      unit(g, k, n ? mixNum(x, n[1], v) : x, n ? mixNum(y, n[2], v) : y, a, 1, 0, h, frame.time);
+      if (slow < 1) ring(g, x, y, ENEMIES[k].radius + 0.09, color.drift, 0.04);
+    }
+    for (const [k, x, y, a] of frame.moving) dart(g, k, x, y, a, frame.time);
+    for (const e of frame.hits)
+      contact(g, e.x, e.y, e.k, (frame.time - e.t) / 0.42, e.ang, e.broken);
+    if (frame.gate > 0)
+      ring(g, points.at(-2)!, points.at(-1)!, 0.65, color.red + alpha(frame.gate), 0.056);
+    const slider = $("cutSeek") as HTMLInputElement;
+    if (slider) slider.value = String(i);
+  }
+  function cutTick(dt: number) {
+    const el = $("cutPlay");
+    if (cutPlaying && el) {
+      const old = Math.floor(playhead);
+      playhead = Math.min(tape.length - 1, playhead + dt * 45);
+      for (let i = old + 1; i <= playhead; i++) {
+        const f = tape[i];
+        for (const [key, x, dest, n] of f.cues) {
+          if (key === "gate") audio.leak(x);
+          else if (key === "finish") audio.kill(true, x);
+          else if (key === "impact") audio.explode(x);
+          else audio.shot(key, x, dest, n);
+        }
+      }
+      renderCut();
+      if (playhead >= tape.length - 1) {
+        cutPlaying = false;
+        el.textContent = "Replay";
+        timeOfCut = uiTime;
+      }
+    } else if ($("finalMap") && timeOfCut >= 0) {
+      const elapsed = uiTime - timeOfCut,
+        p = reduceMotion ? 1 : round((elapsed - 0.172) / 1.07, 0, 1);
+      podium($("finalMap"), currentPrint(), p * p * (3 - 2 * p));
+      if (p === 1) timeOfCut = -1;
+      const last = tape.at(-1);
+      if (!reduceMotion && last && elapsed < 0.42) {
+        const g = $("finalMap").getContext("2d")!;
+        for (const h of last.hits)
+          contact(g, h.x, h.y, h.k, (last.time - h.t + elapsed) / 0.42, h.ang, h.broken);
+        if (last.gate > 0)
+          ring(
+            g,
+            points.at(-2)!,
+            points.at(-1)!,
+            0.62 + elapsed * 0.72,
+            color.red + alpha((1 - elapsed / 0.42) * last.gate),
+            0.055,
+          );
+      }
+    }
   }
   function route(g: G, stroke: string, width: number, dy = 0) {
     g.beginPath();
@@ -1735,9 +2275,14 @@ export function createGame(body: HTMLDivElement) {
         seed = (seed * 16807) % 2147483647;
         return seed / 2147483647;
       }
-      for (let i = 0; i < 16500; i++) {
+      for (let i = 0; i < (lowDetail ? 9000 : 17500); i++) {
         g.fillStyle = i % 2 ? "#2a271510" : "#ffffff0d";
-        g.fillRect(-0.72 + rand() * 17.44, -0.7 + rand() * 11.4, 0.012 + rand() * 0.014, 0.013);
+        g.fillRect(
+          -0.72 + rand() * 17.44,
+          -0.7 + rand() * 11.4,
+          (light ? 0.013 : 0.025) + rand() * (light ? 0.025 : 0.092),
+          light ? 0.015 : 0.009,
+        );
       }
       g.restore();
       for (let i = 0; i <= 16; i++) line(g, [i, 0, i, 10], c.grid, 0.8 / s);
@@ -1777,6 +2322,8 @@ export function createGame(body: HTMLDivElement) {
     route(g, light ? "#a0a49b" : "#0b1111", 0.938);
     route(g, light ? "#b6bab0" : "#232c2c", 0.89, 0.028);
     route(g, c.route, 0.838, 0.043);
+    route(g, light ? "#4c564514" : "#00000026", 0.803, 0.016);
+    route(g, light ? "#edf0df43" : "#60776d46", 0.74, 0.077);
     g.setLineDash([0.11, 0.145]);
     route(g, c.dash, 0.028);
     g.setLineDash([]);
@@ -1888,8 +2435,7 @@ export function createGame(body: HTMLDivElement) {
       } else if (near) {
         const q = Math.min(1, f * 1.84);
         if (f < 0.62) {
-          line(g, [x, y, e.x, e.y], c + alpha(1 - f), k === "lance" ? 0.055 : 0.026);
-          ring(g, x + (e.x - x) * q, y + (e.y - y) * q, 0.089, c);
+          dart(g, k, x + (e.x - x) * q, y + (e.y - y) * q, a, t, Math.hypot(e.x - x, e.y - y) * q);
         }
         if (k === "bloom") ring(g, e.x, e.y, 0.12 + f * 0.88, c + alpha(1 - f), 0.052);
       }
@@ -1927,7 +2473,15 @@ export function createGame(body: HTMLDivElement) {
   function audioSync() {
     audio.setMuted(!pref.sound || document.hidden);
     audio.effects(pref.fx);
-    audio.bed(playing() && !paused && pref.ambient && pref.sound && !document.hidden);
+    audio.palette(pref.profile);
+    audio.volumes(pref.mix);
+    audio.focus(fieldId);
+    audio.bed(
+      ((playing() && !paused) || studio || !!preview?.audible()) &&
+        pref.ambient &&
+        pref.sound &&
+        !document.hidden,
+    );
   }
   function tell(v: string) {
     lastHint = v;
@@ -2182,7 +2736,13 @@ export function createGame(body: HTMLDivElement) {
         : '<div class="countdown">' + icon("clock") + '<span id="seconds"></span></div>';
       $("forecast").innerHTML = ready
         ? '<div class="pair">' +
-          enemyList +
+          btn(
+            "timing",
+            enemyList,
+            "timing",
+            'aria-label="Wave timing" aria-expanded="' + showTimes + '"',
+          ) +
+          (showTimes ? timeline(waveIndex) : "") +
           timer +
           "</div>" +
           btn("send", "Send wave " + (early ? coin("+15") : icon("play")), "primary")
@@ -2238,7 +2798,6 @@ export function createGame(body: HTMLDivElement) {
         });
       }
     }
-    audio.choose(k);
   }
   function accept(cell: Cell | null) {
     if (!can() || !cell) return;
@@ -2265,7 +2824,6 @@ export function createGame(body: HTMLDivElement) {
       clearPick();
       keyCell = current;
       selectedId = t?.id || null;
-      if (t) audio.ui();
     }
     update();
   }
@@ -2329,8 +2887,8 @@ export function createGame(body: HTMLDivElement) {
     audio.unlock();
     audioSync();
     if (menu) canvas.style.cursor = "";
-    if (menu) audio.ui();
-    else audio.start();
+    if (!menu) audio.start();
+    else audio.quiet();
     update(true);
     resize();
     if (fly && preview) {
@@ -2470,12 +3028,23 @@ export function createGame(body: HTMLDivElement) {
     show("pause");
   }
   function dismiss() {
+    if (cutPlaying) audio.quiet();
+    cutPlaying = false;
     if (modal === "share") clearShare();
     if ($("dialog").open) $("dialog").close();
     modal = "";
     fromPause = false;
   }
   function back() {
+    studio = false;
+    if (modal === "move") {
+      preview?.stop();
+      dismiss();
+      prepMenu();
+      body.querySelector<HTMLButtonElement>("[data-act=puzzle]")?.focus({ preventScroll: true });
+      return;
+    }
+    if (modal === "settings") audio.bed(false);
     if (modal === "share" && phase !== "menu") {
       show("result");
       return;
@@ -2512,6 +3081,7 @@ export function createGame(body: HTMLDivElement) {
     | "share";
   function show(which: DialogKind, keep = false) {
     const d = $("dialog");
+    if (which === "settings" && !keep) studio = false;
     if (modal === "share" && which !== "share") clearShare();
     if (!modal) {
       returnFocus = root.activeElement as HTMLElement | null;
@@ -2571,10 +3141,10 @@ export function createGame(body: HTMLDivElement) {
           )
           .join("") +
         "</div>" +
+        audioOptions() +
         Object.entries({
           sound: "Master sound",
-          fx: "Sound effects",
-          ambient: "Ambient audio",
+
           motion: "Reduced motion",
           shake: "Screen shake",
           contrast: "High contrast",
@@ -2677,12 +3247,19 @@ export function createGame(body: HTMLDivElement) {
     symbols();
     guideDraw();
     if (which === "result") {
-      const g = $("finalMap").getContext("2d")!;
-      g.setTransform(52, 0, 0, 52, 22, 22);
-      terrain(g, 52, false, true);
-      dots(g);
-      for (const t of towers) piece(g, t.kind, t.x, t.y, t.aim, 0.97, 0, t.dmgRank + t.rateRank);
-      if (leaks) ring(g, points.at(-2)!, points.at(-1)!, 0.62, color.red, 0.06);
+      cutPlaying = false;
+      timeOfCut = uiTime;
+      playhead = 0;
+      podium($("finalMap"), currentPrint(), reduceMotion ? 1 : 0);
+      if ($("cutSeek"))
+        ($("cutSeek") as HTMLInputElement).oninput = (e) => {
+          cutPlaying = false;
+          timeOfCut = -1;
+          playhead = Number((e.target as HTMLInputElement).value);
+          $("cutPlay").textContent = "Play";
+          audio.quiet();
+          renderCut();
+        };
     }
   }
   function manual() {
@@ -2832,34 +3409,6 @@ export function createGame(body: HTMLDivElement) {
   function fracture(e: Enemy) {
     stops.push(e.s);
     if (historyRows[waveIndex]) historyRows[waveIndex].stops++;
-    if (reduceMotion || fragments.length > 84) return;
-    const n = e.kind === "core" ? 16 : e.kind === "plate" ? 7 : 5;
-    for (let i = 0; i < n; i++) {
-      const a = (i * tau) / n + e.ang;
-      fragments.push({
-        x: e.x,
-        y: e.y,
-        a,
-        t: simTime,
-        k: e.kind,
-        v: (0.42 + ((i * 13) % 7) * 0.046) * (n === 16 ? 1.85 : 1),
-        size: (0.068 + (i % 3) * 0.016) * (n === 16 ? 1.85 : 1),
-      });
-    }
-  }
-  function shards(g: G) {
-    fragments = fragments.filter((p) => simTime - p.t < (p.k === "core" ? 0.65 : 0.34));
-    for (const p of fragments) {
-      const u = (simTime - p.t) / (p.k === "core" ? 0.65 : 0.34),
-        h = p.v * (1 - (1 - u) ** 3);
-      at(g, p.x + h * Math.cos(p.a), p.y + h * Math.sin(p.a), p.a + u * 2, p.size * (1 - u * 0.55));
-      g.globalAlpha = 1 - u;
-      const c = color[p.k];
-      if (p.k === "runner") ring(g, 0, 0, 0.86, c, 0.53, 0, 2.3);
-      else if (p.k === "plate") box(g, -0.55, -0.55, 1.1, 1.1, 0.13, c);
-      else line(g, [-1, -0.5, 1, 0, -0.5, 0.85], null, 0, true, c);
-      g.restore();
-    }
   }
   function trace(t: Tower, x: number, y: number) {
     if (!reduceMotion)
@@ -2878,12 +3427,11 @@ export function createGame(body: HTMLDivElement) {
       const k = p.k,
         f = round((simTime - p.time) / 0.28, 0, 1),
         c = color[k];
-      if (k === "lance") {
-        line(g, [p.x, p.y, p.u, p.v], c + alpha((1 - f) ** 2 * 0.28), 0.104);
-        line(g, [p.x, p.y, p.u, p.v], c + alpha(1 - f), 0.031);
+      if (k === "lance" && f < 0.38) glint(g, p.x, p.y, 0.79, c, 0.23 * (1 - f / 0.38));
+      if (k === "needle" && f < 0.29) {
+        const a = Math.atan2(p.v - p.y, p.u - p.x);
+        ring(g, p.x, p.y, 0.53, c + alpha(1 - f / 0.29), 0.032, a - 0.21, a + 0.21);
       }
-      if (k === "bloom" && f < 0.7)
-        ring(g, p.x, p.y, 0.43 + f * 0.67, c + alpha(0.68 - f * 0.9), 0.041);
     }
   }
   function runningLights(g: G) {
@@ -3093,7 +3641,14 @@ export function createGame(body: HTMLDivElement) {
   function resetDetails() {
     transitionCopy?.remove();
     transitionCopy = null;
-    fragments = [];
+    petals = [];
+    shine = [];
+    soldPiece = undefined;
+    tape.length = 0;
+    liveCues.length = 0;
+    cutPlaying = false;
+    cutBase = undefined;
+    timeOfCut = -1;
     trails = [];
     stops = [];
     arrival = -100;
@@ -3111,6 +3666,16 @@ export function createGame(body: HTMLDivElement) {
     previous = save.bestScore;
     if (mode === "practice") return;
     const newBest = score > previous;
+    if (mode === "fields" && (newBest || (phase === "victory" && !leaks && !save.perfect))) {
+      try {
+        const last = storedPrint(),
+          p = currentPrint();
+        if (!last?.perfect || p.perfect)
+          localStorage.setItem("hold-imprint-" + fieldId, JSON.stringify(p));
+      } catch {
+        /* Storage is optional. */
+      }
+    }
     if (newBest) save.bestScore = score;
     save.bestWave = Math.max(save.bestWave, cleared);
     if (phase === "victory" && !leaks) save.perfect = true;
@@ -3168,7 +3733,9 @@ export function createGame(body: HTMLDivElement) {
     if (!image) return;
     clearShare();
     const bytes = Uint8Array.from(atob(image.split(",")[1]), (c) => c.charCodeAt(0));
-    shareFile = new File([bytes], "Hold-" + daily.day + ".png", { type: "image/png" });
+    shareFile = new File([bytes], "Hold-" + daily.day + ".png", {
+      type: "image/png",
+    });
     shareURL = URL.createObjectURL(shareFile);
     show("share");
   }
@@ -3241,6 +3808,15 @@ export function createGame(body: HTMLDivElement) {
       row("Lives lost", lost) +
       row("Gold left", gold) +
       "</section></div>" +
+      '<div class="film">' +
+      (tape.length > 1
+        ? btn("cut", "Replay", "secondary", 'id="cutPlay"') +
+          '<input type="range" min="0" max="' +
+          (tape.length - 1) +
+          '" value="0" id="cutSeek" aria-label="Last seconds">'
+        : "") +
+      btn("print", icon("share"), "icon", 'aria-label="Save board PNG" title="Save board PNG"') +
+      "</div>" +
       (practice
         ? comparison
         : '<div class="pair"><span>Stops by wave</span><span class="note danger">Lives lost</span></div><div class="graphs">' +
@@ -3294,10 +3870,673 @@ export function createGame(body: HTMLDivElement) {
     el.textContent = position(cell) + (placeBlock(cell) ? " ×" : " ✓");
     el.classList.toggle("bad", !!placeBlock(cell));
   }
+  let freeSetup = false;
+  function isSolved(id: number) {
+    try {
+      return JSON.parse(localStorage.getItem("hold-one-v1-" + id) || "[]").includes(
+        tracks[id].answer.cell,
+      );
+    } catch {
+      return false;
+    }
+  }
+  let tracksOpen = false,
+    preview: {
+      handle: (k: string) => void;
+      pausePuzzle: () => void;
+      audible: () => boolean;
+      stop: () => void;
+    } | null = null,
+    studio = false,
+    showTimes = false;
+  const names = ["Walnut", "Crystal", "Tide"];
+  function mixButtons() {
+    return (
+      '<div class="mixChoices" role="group" aria-label="Audio palette">' +
+      names
+        .map((name, i) => btn("mix-" + i, name, "", 'aria-pressed="' + (i === pref.profile) + '"'))
+        .join("") +
+      "</div>"
+    );
+  }
+  function audioOptions() {
+    return (
+      mixButtons() +
+      ["Effects", "Music", "Room"]
+        .map(
+          (k, i) =>
+            '<label class="channel">' +
+            k +
+            '<input type="range" data-channel="' +
+            i +
+            '" min="0" max="100" value="' +
+            Math.round(pref.mix[i] * 100) +
+            '" aria-label="' +
+            k +
+            '"><output>' +
+            Math.round(pref.mix[i] * 100) +
+            "</output></label>",
+        )
+        .join("") +
+      '<details class="credit"><summary>Audio credits</summary>Salamander Grand Piano V2 by Alexander Holm, <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a> · <a target="_blank" rel="noopener" href="https://github.com/Tonejs/audio/tree/master/salamander">Recordings</a>. <a target="_blank" rel="noopener" href="https://kenney.nl/assets/impact-sounds">Kenney Impact Sounds</a>, CC0. Adapted through pitch, filtering, granular processing, spatial mixing and new arrangements.</details>'
+    );
+  }
+  body.addEventListener(
+    "input",
+    (e) => {
+      const el = e.target as HTMLInputElement;
+      if (el.dataset.channel != null) {
+        const i = Number(el.dataset.channel);
+        pref.mix[i] = Number(el.value) / 100;
+        el.nextElementSibling!.textContent = el.value;
+        audio.volumes(pref.mix);
+        if (pref.sound) {
+          audio.unlock();
+          audio.bed(true);
+          studio = true;
+        }
+        persist();
+      }
+    },
+    listenerOptions,
+  );
+  function chooseSound(i: number) {
+    pref.profile = i;
+    persist();
+    audio.palette(i);
+    all(".mixChoices button").forEach((b, j) => b.setAttribute("aria-pressed", String(i === j)));
+    if (modal === "settings" && pref.sound) {
+      studio = true;
+      audio.bed(true);
+    }
+  }
+  function timeline(index: number) {
+    const groups = WAVES[index],
+      end = Math.max(...groups.map((q) => q.delay + (q.count - 1) * q.interval), 1);
+    return (
+      '<div class="scoreLine" role="img" aria-label="' +
+      groups.map((q) => q.count + " " + q.kind + ", from " + q.delay + " seconds").join(". ") +
+      '">' +
+      groups
+        .map(
+          (q) =>
+            "<div><span>" +
+            cap(q.kind) +
+            "</span><i>" +
+            Array.from(
+              { length: q.count },
+              (_, j) =>
+                '<b style="--at:' +
+                (((q.delay + j * q.interval) / end) * 100).toFixed(3) +
+                "%;--shade:" +
+                color[q.kind] +
+                '"></b>',
+            ).join("") +
+            "</i><small>" +
+            q.delay +
+            "s</small></div>",
+        )
+        .join("") +
+      "</div>"
+    );
+  }
+  function bloomMarks(g: G, x: number, y: number, u: number) {
+    if (reduceMotion || u < 0 || u > 1) return;
+    for (let i = 0; i < 7; i++) {
+      const z = (i * tau) / 7;
+      ring(
+        g,
+        x,
+        y,
+        0.15 + 0.92 * (1 - (1 - u) ** 2),
+        color.bloom + alpha(0.82 * (1 - u)),
+        0.043,
+        z + 0.08,
+        z + 0.76,
+      );
+    }
+  }
+  function driftMarks(g: G, x: number, y: number, u: number) {
+    if (reduceMotion || u < 0 || u > 1) return;
+    if (!lowDetail) {
+      const r = 1.78 - u * 1.1,
+        band = 0.147 * Math.sin(Math.PI * u);
+      if (band > 0.01) {
+        const t = g.getTransform(),
+          w = (r + 0.16) * t.a,
+          cx = x * t.a + t.e,
+          cy = y * t.d + t.f;
+        g.save();
+        g.beginPath();
+        g.arc(x, y, r, 0, tau);
+        g.arc(x, y, r - band, 0, tau, true);
+        g.clip("evenodd");
+        g.drawImage(
+          g.canvas,
+          cx - w,
+          cy - w,
+          2 * w,
+          2 * w,
+          x - r - 0.16 + band * 0.23,
+          y - r - 0.16 + band * 0.23,
+          2 * (r + 0.16 - band * 0.23),
+          2 * (r + 0.16 - band * 0.23),
+        );
+        g.restore();
+      }
+    }
+    for (let i = 0; i < 3; i++) {
+      const z = (i * tau) / 3 + 0.16;
+      ring(g, x, y, 1.78 - u * 1.1, color.drift + alpha(0.67 * (1 - u)), 0.035, z, z + 1.64);
+    }
+  }
+  function moveBoard() {
+    const z = tracks[fieldId],
+      d = $("dialog"),
+      base = document.createElement("canvas"),
+      id = fieldId;
+    const slots = z.candidates;
+    let placed = "",
+      clip: Clip | null = null,
+      cur = 0,
+      timer = 0,
+      prev = 0,
+      playingBack = false,
+      idx = 0,
+      rate = 1,
+      done = false,
+      compare = false,
+      stamp = 0,
+      echo = false,
+      gate = -50,
+      kindById: Record<number, EnemyKind> = {},
+      aims: number[] = [],
+      flash: number[] = [],
+      coverage = false;
+    const key = "hold-one-v1-" + id;
+    let tried = new Set();
+    try {
+      tried = new Set(JSON.parse(localStorage.getItem(key) || "[]"));
+    } catch {
+      /* Storage is optional. */
+    }
+    const parse = (s: string): [number, number] => [
+        s.charCodeAt(0) - 64.5,
+        Number(s.slice(1)) - 0.5,
+      ],
+      fixed: [TowerKind, number, number][] = z.fixed.map((p) => [p.piece, ...parse(p.cell)]);
+    const solution = (): Print => ({
+      team: pieces().map(([k, x, y], i) => [k, x, y, aims[i] ?? aimAtPath(path, x, y), 0]),
+      marks: clip!.events.filter((e) => e[1] === "stop").map((e) => e[2]),
+      perfect: !clip!.leaks,
+      label: cap(z.finalPiece) + " · " + placed,
+    });
+    const controls = () => $("moves");
+    returnFocus = root.activeElement as HTMLElement | null;
+    modal = "move";
+    tracksOpen = true;
+    d.className = "oneMove";
+    d.innerHTML =
+      '<div class="modalTop"><h2 id="dialogTitle">' +
+      z.field +
+      '</h2><span class="waveLabel">Wave ' +
+      padWave(z.wave) +
+      "</span>" +
+      btn("move-mute", icon(pref.sound ? "volume" : "mute"), "icon", 'aria-label="Toggle sound"') +
+      btn("back", icon("close"), "icon", 'aria-label="Close"') +
+      '</div><canvas id="table" width="1376" height="896" aria-label="Puzzle board"></canvas><div class="transport" id="transport"></div><div id="moves"></div>';
+    d.showModal();
+    const board = $("table"),
+      g = board.getContext("2d")!;
+    base.width = 1376;
+    base.height = 896;
+    const bg = base.getContext("2d")!;
+    bg.setTransform(80, 0, 0, 80, 48, 48);
+    terrain(bg, 50);
+    const toXY = (s: number) => samplePath(path, s);
+    const pieces = (): [TowerKind, number, number][] =>
+      placed ? [...fixed, [z.finalPiece, ...parse(placed)]] : fixed;
+    const mayCompare = () => slots.every((s) => tried.has(s));
+    function draw() {
+      if (done && !clip!.leaks) {
+        const elapsed = performance.now() - stamp,
+          u = reduceMotion ? 1 : round((elapsed - 172) / 1070, 0, 1);
+        podium(board, solution(), u * u * (3 - 2 * u));
+        if (!reduceMotion && elapsed < 420) {
+          const hit = [...clip!.events].reverse().find((e) => e[1] === "stop");
+          if (hit) {
+            const p = toXY(hit[2]);
+            contact(g, p.x, p.y, String(hit[3]), elapsed / 420, p.ang, true);
+          }
+        }
+        return;
+      }
+      g.resetTransform();
+      g.clearRect(0, 0, board.width, board.height);
+      g.drawImage(base, 0, 0);
+      g.setTransform(80, 0, 0, 80, 48, 48);
+      const ps = pieces();
+      g.lineJoin = "round";
+      g.lineCap = "round";
+      if (!clip || compare || coverage) {
+        for (const s of slots) {
+          const [x, y] = parse(s);
+          if (placed === s) {
+            const r = TOWERS[z.finalPiece].range;
+            g.save();
+            g.setLineDash([0.1, 0.083]);
+            ring(g, x, y, r, color.mint, 0.042);
+            g.setLineDash([]);
+            ring(g, x, y, r, color.mint + "12");
+            g.restore();
+            for (let u = 0.05; u < path.total - 0.1; u += 0.081) {
+              const p = toXY(u);
+              if (Math.hypot(p.x - x, p.y - y) <= r) ring(g, p.x, p.y, 0.098, color.mint + "bc");
+            }
+          } else if (!coverage) {
+            ring(g, x, y, 0.421, color.mint, 0.033);
+            ring(g, x, y, 0.322, color.mint + "21");
+            g.save();
+            g.fillStyle = color.mint;
+            g.textAlign = "center";
+            g.font = 'bold 0.35px "Commit Mono",monospace';
+            g.fillText(s, x, y + 0.118);
+            g.restore();
+          }
+        }
+      }
+      if (done) {
+        const p = reduceMotion ? 1 : Math.min(1, (performance.now() - stamp) / 1250);
+        if (clip!.leaks === 0) {
+          const lin = g.createLinearGradient(0, 0, 16, 10);
+          lin.addColorStop(0, color.mint);
+          lin.addColorStop(0.42, light ? "#0d8d73" : "#8aeeca");
+          lin.addColorStop(0.62, light ? "#9c8946" : "#ffe0a3");
+          lin.addColorStop(1, color.mint);
+          g.beginPath();
+          for (let u = path.total - 0.44; u > Math.max(0.47, path.total * (1 - p)); u -= 0.065) {
+            const s = toXY(u);
+            g.lineTo(s.x, s.y);
+          }
+          g.strokeStyle = lin;
+          g.lineWidth = 0.084;
+          g.stroke();
+        }
+        for (const e of clip!.events)
+          if (e[1] === "stop") {
+            const q = toXY(e[2]);
+            ring(g, q.x, q.y, 0.095, color.mint);
+          }
+      }
+      if (clip && !done) {
+        for (let j = idx - 1; j >= 0; j--) {
+          const [u, k, a, b, c, l, trail] = clip!.events[j],
+            dt = (cur - u) / 60;
+          if (dt > 1.86) break;
+          if (k === "contact" && dt < 0.42) contact(g, a, b, String(l), dt / 0.42, c);
+          if (k === "stop" && dt < 0.52 && !reduceMotion) {
+            const p = toXY(a);
+            contact(g, p.x, p.y, String(b), dt / 0.52, p.ang, true);
+          }
+          if (k === "drift" && flash[a] === u) driftMarks(g, b, c, dt / 0.28);
+          if (k === "impact") {
+            bloomMarks(g, b, c, dt / 0.22);
+            contact(g, b, c, "bloom", dt / 0.32);
+          }
+          if (["needle", "lance", "bloom"].includes(k) && trail) {
+            const i = Math.floor(cur - u) * 2;
+            if (!trail || i + 3 >= trail.length) continue;
+            const f = cur - u - i / 2,
+              x = mixNum(trail[i], trail[i + 2], f),
+              y = mixNum(trail[i + 1], trail[i + 3], f);
+            dart(
+              g,
+              k as TowerKind,
+              x,
+              y,
+              Math.atan2(trail[i + 3] - trail[i + 1], trail[i + 2] - trail[i]),
+              cur / 60,
+              Math.hypot(x - trail[0], y - trail[1]),
+            );
+          }
+        }
+      }
+      ps.forEach(([k, x, y], i) =>
+        piece(
+          g,
+          k,
+          x,
+          y,
+          aims[i] ?? aimAtPath(path, x, y),
+          0.95,
+          reduceMotion ? 0 : Math.max(0, 1 - (cur - (flash[i] ?? -100)) / 7),
+        ),
+      );
+      if (clip) {
+        const fi = Math.min(clip!.frames.length - 1, Math.max(0, Math.floor(cur / 4))),
+          nn = clip!.frames[fi + 1];
+        const fr = done ? clip!.frames.at(-1)! : clip!.frames[fi];
+        if (!done)
+          for (const [eid, dist, hp, slow] of fr[1]) {
+            const n = nn?.[1].find((q) => q[0] === eid),
+              progress = n ? round((cur - fr[0]) / (nn[0] - fr[0]), 0, 1) : 0;
+            const s = motion((dist + ((n?.[1] ?? dist) - dist) * progress) / 1000),
+              kind = kindById[eid];
+            if (!kind) continue;
+            unit(g, kind, s.x, s.y, s.ang, 1, 0, hp / 100, cur / 60);
+            if (slow) ring(g, s.x, s.y, ENEMIES[kind].radius + 0.097, color.drift, 0.04);
+            if (hp < 100) {
+              const x = s.x - 0.31,
+                y = s.y - ENEMIES[kind].radius - 0.19;
+              line(g, [x, y, x + 0.62, y], color.major, 0.079);
+              line(g, [x, y, x + (0.62 * hp) / 100, y], color[kind], 0.061);
+            }
+          }
+        if (cur - gate < 43) {
+          const p = toXY(path.total - 0.01);
+          ring(g, p.x, p.y, 0.67, color.red, 0.079);
+        }
+        if ($("healthP") && $("healthP").textContent !== String(fr[2]))
+          $("healthP").textContent = String(fr[2]);
+        if ($("seek")) $("seek").value = String(Math.floor(cur));
+        const ct = (cur / 60).toFixed(1) + "s";
+        if ($("clockP") && $("clockP").textContent !== ct) $("clockP").textContent = ct;
+      }
+    }
+    function renderControls() {
+      const c = controls(),
+        transport = $("transport");
+      transport.innerHTML = "";
+      if (!clip) {
+        transport.innerHTML =
+          "<b>" +
+          (compare ? "Compare" : cap(z.finalPiece)) +
+          "</b><span>" +
+          (compare ? "Lives left" : "Keep all 18 lives") +
+          "</span>";
+        c.innerHTML =
+          slots
+            .map((s, i) =>
+              btn(
+                "move-c" + i,
+                s + (compare ? " · " + z.clips[s].lives : ""),
+                "secondary",
+                'aria-pressed="' + (s === placed) + '"',
+              ),
+            )
+            .join("") + btn("move-go", "Send wave", "primary", placed ? "" : "disabled");
+        if (compare && id === 5)
+          transport.innerHTML = "<span>The Lance at K06 reaches the far lane.</span>";
+      } else if (done) {
+        transport.innerHTML =
+          "<b>" +
+          (clip!.leaks ? "Lost " + (18 - clip!.lives) + " lives" : "Perfect") +
+          "</b><span>" +
+          placed +
+          " · " +
+          clip!.kills +
+          " stopped</span>";
+        c.innerHTML =
+          btn("move-again", "Retry", "primary") +
+          btn("move-echo", "Replay", "secondary") +
+          (mayCompare() ? btn("move-compare", "Compare", "secondary") : "") +
+          (!clip!.leaks
+            ? btn("move-save", icon("share"), "secondary", 'aria-label="Save PNG" title="Save PNG"')
+            : "");
+      } else {
+        transport.innerHTML =
+          '<span id="clockP"></span><input id="seek" type="range" aria-label="Wave time" min="0" max="' +
+          clip!.tick +
+          '" value="' +
+          Math.floor(cur) +
+          '"><span class="hearts">' +
+          icon("heart") +
+          '<b id="healthP"></b></span>';
+        $("seek").oninput = (e) => {
+          playingBack = false;
+          audio.quiet();
+          audio.bed(false);
+          seek(+(e.target as HTMLInputElement).value);
+          $("toggleP").textContent = "Play";
+          draw();
+        };
+        c.innerHTML =
+          btn("move-toggle", playingBack ? "Pause" : "Play", "primary", 'id="toggleP"') +
+          btn("move-rate", rate + "×", "secondary") +
+          (id === 5 ? btn("move-edge", "Far lane", "secondary") : "") +
+          btn("move-end", "Finish", "secondary");
+      }
+    }
+    function seek(t: number) {
+      idx = 0;
+      cur = Math.max(0, t);
+      gate = -50;
+      aims = [];
+      flash = [];
+      kindById = {};
+      dispatch(false);
+    }
+    function dispatch(hear: boolean) {
+      const ps = pieces();
+      while (idx < clip!.events.length && clip!.events[idx][0] <= cur) {
+        const [tick, k, a, b, c] = clip!.events[idx++];
+        if (k === "contact") continue;
+        if (k === "spawn") {
+          kindById[a] = b as unknown as EnemyKind;
+          if (hear && String(b) === "core") audio.core();
+        } else if (k === "leak") {
+          gate = tick;
+          if (hear) audio.leak(toXY(path.total).x);
+        } else if (k === "stop") {
+          if (hear) audio.kill(String(b) === "core", toXY(a).x);
+        } else if (k === "impact") {
+          if (hear) audio.explode(b);
+        } else {
+          const p = ps[a];
+          aims[a] = Math.atan2(c - p[2], b - p[1]);
+          flash[a] = tick;
+          if (hear) audio.shot(k, p[1], b);
+        }
+      }
+    }
+    function paint(t: number) {
+      if (!tracksOpen) return;
+      const dt = Math.max(0, Math.min(0.09, (t - prev) / 1000));
+      prev = t;
+      if (clip && !done && playingBack) {
+        cur = Math.min(clip!.tick, cur + dt * 60 * rate);
+        dispatch(true);
+        if (coverage && cur > 2870) coverage = false;
+        audio.density(
+          clip!.frames[Math.min(clip!.frames.length - 1, Math.max(0, Math.floor(cur / 4)))][1]
+            .length,
+          rate > 1 ? 2 : 1,
+        );
+        if (cur >= clip!.tick) {
+          stamp = performance.now();
+          done = true;
+          playingBack = false;
+          audio.bed(false);
+          if (!echo) {
+            tried.add(placed);
+            try {
+              localStorage.setItem(key, JSON.stringify([...tried]));
+            } catch {
+              /* Storage is optional. */
+            }
+          }
+          if (!clip!.leaks && !echo) audio.win();
+          renderControls();
+        }
+        draw();
+      } else if (done && t - stamp < 1350 && !reduceMotion) draw();
+      timer = requestAnimationFrame(paint);
+    }
+    function reset() {
+      clip = null;
+      placed = "";
+      cur = 0;
+      idx = 0;
+      aims = [];
+      flash = [];
+      playingBack = done = echo = coverage = compare = false;
+      audio.rewind();
+      audio.stage("prep");
+      audio.bed(true);
+      renderControls();
+      draw();
+    }
+    function select(i: number) {
+      if (clip) return;
+      placed = slots[i];
+      audio.place(parse(placed)[0]);
+      renderControls();
+      draw();
+      d.querySelector<HTMLButtonElement>('[data-act="move-c' + i + '"]')!.focus({
+        preventScroll: true,
+      });
+    }
+    function run(t: number, replay = false) {
+      coverage = false;
+      clip = z.clips[placed];
+      done = false;
+      compare = false;
+      echo = replay;
+      playingBack = true;
+      rate = replay ? 0.75 : 1;
+      audio.quiet();
+      audio.bed(true);
+      if (!replay) audio.wave();
+      else audio.stage("replay");
+      seek(t);
+      renderControls();
+      draw();
+      prev = performance.now();
+    }
+    function pausePuzzle() {
+      playingBack = false;
+      audio.bed(false);
+      audio.quiet();
+      if (clip && !done) {
+        renderControls();
+        draw();
+      }
+    }
+    function handle(k: string) {
+      if (k === "c0" || k === "c1") select(+k.slice(1));
+      if (k === "mute") {
+        pref.sound = !pref.sound;
+        persist();
+        symbols();
+        audio.setMuted(!pref.sound);
+        if (pref.sound) {
+          audio.unlock();
+          audio.bed(!clip || playingBack);
+        }
+        d.querySelector<HTMLButtonElement>('[data-act="move-mute"]')!.innerHTML = icon(
+          pref.sound ? "volume" : "mute",
+        );
+      }
+      if (k === "go" && placed) run(0);
+      if (k === "again") reset();
+      if (k === "compare") {
+        reset();
+        compare = true;
+        select(0);
+      }
+      if (k === "echo") run(Math.max(0, clip!.tick - 360), true);
+      if (k === "edge" || k === "end") {
+        prev = performance.now();
+        echo = false;
+        coverage = k === "edge";
+        audio.quiet();
+        seek(coverage ? 2210 : clip!.tick - 338);
+        playingBack = true;
+        audio.bed(true);
+        renderControls();
+        draw();
+      }
+      if (k === "toggle") {
+        playingBack = !playingBack;
+        audio.bed(playingBack);
+        if (!playingBack) audio.quiet();
+        renderControls();
+        draw();
+      }
+      if (k === "rate") {
+        rate = rate === 2 ? 1 : 2;
+        renderControls();
+        draw();
+      }
+      if (k === "save") exportPrint(solution());
+    }
+    board.onclick = (e) => {
+      if (clip) return;
+      const r = board.getBoundingClientRect(),
+        x = (((e.clientX - r.x) / r.width) * 1376 - 48) / 80,
+        y = (((e.clientY - r.y) / r.height) * 896 - 48) / 80;
+      const ds = slots.map((s) => {
+        const [a, b] = parse(s);
+        return Math.hypot(a - x, b - y);
+      });
+      if (Math.min(...ds) < 0.69) select(ds[0] < ds[1] ? 0 : 1);
+    };
+    preview = {
+      handle,
+      pausePuzzle,
+      audible: () => !clip || playingBack,
+      stop: () => {
+        cancelAnimationFrame(timer);
+        tracksOpen = false;
+        audio.quiet();
+        audio.bed(false);
+        preview = null;
+      },
+    };
+    audio.start();
+    audio.focus(id);
+    audio.bed(true);
+    renderControls();
+    draw();
+    timer = requestAnimationFrame(paint);
+  }
+
   function action(act: string, keyboard = false) {
     const [name, arg] = act.split("-");
     audio.unlock();
     audio.effects(pref.fx);
+    if (act === "cut") {
+      if (playhead >= tape.length - 1) playhead = 0;
+      timeOfCut = -1;
+      cutPlaying = !cutPlaying;
+      $("cutPlay").textContent = cutPlaying ? "Pause" : "Play";
+      audio.quiet();
+      if (cutPlaying) {
+        audio.stage("replay");
+        audio.density(0, 1);
+      }
+      return;
+    }
+    if (act === "collection") {
+      const p = storedPrint();
+      if (p) exportPrint(p);
+      return;
+    }
+    if (act === "print") return exportPrint(currentPrint());
+    if (act === "free") {
+      freeSetup = !freeSetup;
+      prepMenu();
+      return;
+    }
+    if (act === "puzzle") return moveBoard();
+    if (name === "move") return preview?.handle(arg);
+    if (name === "mix") return chooseSound(Number(arg));
+    if (act === "timing") {
+      showTimes = !showTimes;
+      forecastKey = "";
+      update(true);
+      return;
+    }
     if (name === "mode") return changeMode(arg as Mode);
     if (name === "field") return changeMode(mode, Number(arg));
     if (name === "less" || name === "more") {
@@ -3370,7 +4609,9 @@ export function createGame(body: HTMLDivElement) {
         const t = pick()!,
           v = Math.floor(t.invested * SELL_RATIO);
         refund += v;
+        audio.sell();
         gold += v;
+        soldPiece = { p: t, time: uiTime };
         towers.splice(towers.indexOf(t), 1);
         checkpointNow();
         clearPick();
@@ -3382,8 +4623,12 @@ export function createGame(body: HTMLDivElement) {
       if (name === "theme")
         pref.theme = arg || (body.classList.contains("paper") ? "dark" : "paper");
       else {
-        const k = (arg || name) as Exclude<keyof typeof pref, "theme">;
+        const k = (arg || name) as Exclude<keyof typeof pref, "theme" | "mix" | "profile">;
         pref[k] = !pref[k];
+        if (k === "sound" && pref.sound) {
+          audio.setMuted(false);
+          audio.unlock();
+        }
         if (k === "motion") {
           demoRun = !pref.motion;
           demoUpdate();
@@ -3395,7 +4640,7 @@ export function createGame(body: HTMLDivElement) {
       resize();
       audioSync();
       if (modal === "settings") show("settings", true);
-      audio.ui();
+
       return;
     }
     if (!can()) return;
@@ -3403,7 +4648,7 @@ export function createGame(body: HTMLDivElement) {
     if (name === "target" && pick() && pick()!.kind !== "drift") {
       pick()!.targeting = arg as TargetMode;
       checkpointNow();
-      audio.ui();
+
       $("announce").textContent = modes[arg];
     }
 
@@ -3417,7 +4662,7 @@ export function createGame(body: HTMLDivElement) {
     if (act === "speed") {
       speed = speed === 2 ? 1 : 2;
       checkpointNow();
-      audio.ui();
+
       signal($("speed"));
     }
     if (act === "cancel") clearPick();
@@ -3528,6 +4773,11 @@ export function createGame(body: HTMLDivElement) {
   document.addEventListener(
     "visibilitychange",
     () => {
+      if (document.hidden && preview) preview.pausePuzzle();
+      if (document.hidden && cutPlaying) {
+        cutPlaying = false;
+        if ($("cutPlay")) $("cutPlay").textContent = "Play";
+      }
       if (document.hidden && can()) pause();
       if (playing() || modal) audioSync();
       last = performance.now();
@@ -3545,6 +4795,7 @@ export function createGame(body: HTMLDivElement) {
   );
   colors();
   prepMenu();
+  audioSync();
   demoUpdate();
   symbols();
   resize();
@@ -3559,16 +4810,22 @@ export function createGame(body: HTMLDivElement) {
     const dt = round((now - last) / 1000, 0, 0.25);
     last = now;
     uiTime += dt;
+    if (dt > 0 && dt < 0.15 && !document.hidden) {
+      slowBudget = round(slowBudget + (dt > 0.026 ? 1 : -0.4), 0, 35);
+      if (slowBudget > 16) lowDetail = true;
+      else if (slowBudget < 4) lowDetail = false;
+    }
+    if (modal === "result") cutTick(dt);
     pubAcc += dt;
     if (modal === "guide" && !reduceMotion) {
       demoClock += dt;
       guideDraw();
     }
     if (phase === "menu") {
-      clock();
+      if (!tracksOpen) clock();
       if (demoRun && !modal) {
         demoTime += dt;
-        if (pubAcc >= 1 / 40) {
+        if (!lowDetail || pubAcc >= 0.03) {
           pubAcc = 0;
           render();
         }
@@ -3577,10 +4834,27 @@ export function createGame(body: HTMLDivElement) {
       if (!guided) {
         acc += dt * speed;
         while (acc >= STEP && playing()) {
+          remember();
+          const active = phase === "wave";
           step(STEP);
+          if (active || phase === "wave") {
+            tape.push(frameState());
+            if (tape.length > 361) tape.shift();
+          }
           acc -= STEP;
         }
       }
+      fraction = reduceMotion ? 1 : round(acc / STEP, 0, 1);
+      audio.stage(
+        phase === "prep"
+          ? "prep"
+          : lives <= 4
+            ? "danger"
+            : enemies.some((e) => e.kind === "core")
+              ? "core"
+              : "wave",
+      );
+      audio.density(enemies.length, speed);
       if (dirty || pubAcc > 0.09) {
         pubAcc = 0;
         update();
@@ -3598,6 +4872,7 @@ export function createGame(body: HTMLDivElement) {
       cancelAnimationFrame(raf);
       transition?.cancel();
       transitionCopy?.remove();
+      preview?.stop();
       audio.stop();
       if (oldTheme)
         document.querySelector("meta[name=theme-color]")?.setAttribute("content", oldTheme);

@@ -1,287 +1,425 @@
-type Tone = OscillatorType;
+// Audio is bundled so the same mix plays online and offline.
+// Salamander Grand Piano V2, Alexander Holm (CC BY 3.0). Kenney Impact Sounds (CC0).
+import rawBanks from "./sound.json";
+type Bank = {
+  index: Record<string, number[]>;
+  room: string;
+  score: string;
+  fx: string;
+};
+const banks: Bank[] = rawBanks;
+type Voice = { s: AudioBufferSourceNode; g: GainNode; attack: boolean };
+type Bed = { source: AudioBufferSourceNode; gain: GainNode };
 
 export function createAudio() {
-  let disposed = false;
-  let ctx: AudioContext | null = null;
-  let master: GainNode | null = null;
-  let sfx: GainNode | null = null;
-  let music: GainNode | null = null;
-  let muted = false;
-  let bedOn = false;
-  let voices = 0;
-  let noiseBuf: AudioBuffer | null = null;
-  const bedNodes: OscillatorNode[] = [];
-  const bedGains: GainNode[] = [];
-  const last = new Map<string, number>();
+  let ctx: AudioContext | null = null,
+    master: GainNode,
+    fx: GainNode,
+    score: GainNode,
+    room: GainNode,
+    limiter: DynamicsCompressorNode,
+    resonance: ConvolverNode,
+    bank = -1,
+    version = 0,
+    session = 0,
+    ended = false;
+  let running = false,
+    muted = false,
+    effectsOn = true,
+    scene = 0,
+    pressure = 0,
+    speed = 1,
+    vol = [0.85, 0.55, 0.65],
+    field = 0;
+  let material: Partial<Record<"score" | "room" | "fx", AudioBuffer>> = {},
+    players: Bed[] = [],
+    ready: Promise<void> | null = null,
+    quietUntil = 0,
+    last: Record<string, number> = {},
+    issued: number[] = [];
+  const seq: Record<string, number> = {};
+  const voices = new Set<Voice>();
+  let activeBank = -1,
+    loaded = -1,
+    stage = "prep",
+    clock = 0;
+  const depth = () =>
+    stage === "core"
+      ? 0.54
+      : stage === "danger"
+        ? 0.63
+        : stage === "replay"
+          ? 0.56
+          : stage === "prep"
+            ? 0.8
+            : 1;
 
-  function ensure() {
-    if (disposed) return null;
-    if (ctx) return ctx;
-    const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctor) return null;
-    ctx = new Ctor({ latencyHint: "interactive" });
-    master = ctx.createGain();
-    sfx = ctx.createGain();
-    music = ctx.createGain();
-    master.gain.value = 0.9;
-    sfx.gain.value = 1;
-    music.gain.value = 0.0001;
-    sfx.connect(master);
-    music.connect(master);
-    master.connect(ctx.destination);
-    return ctx;
-  }
-
-  function unlock() {
-    const audio = ensure();
-    if (audio && audio.state === "suspended") void audio.resume();
-  }
-
-  function resume() {
-    if (ctx && ctx.state === "suspended") void ctx.resume();
-  }
-
-  function noise(audio: AudioContext) {
-    if (noiseBuf && noiseBuf.sampleRate === audio.sampleRate) return noiseBuf;
-    const len = Math.floor(audio.sampleRate * 0.4);
-    const buf = audio.createBuffer(1, len, audio.sampleRate);
-    const data = buf.getChannelData(0);
-    let brown = 0;
-    for (let i = 0; i < len; i++) {
-      const white = Math.random() * 2 - 1;
-      brown = brown * 0.98 + white * 0.02;
-      data[i] = white * 0.55 + brown * 10;
+  const now = () => ctx?.currentTime || 0,
+    target = (node: GainNode, v: number, t = 0.027) => {
+      if (node) {
+        const a = node.gain;
+        a.cancelScheduledValues(now());
+        a.setTargetAtTime(v, now(), t);
+      }
+    };
+  function init() {
+    if (ended || ctx) return;
+    const C =
+      window.AudioContext ||
+      (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!C) return;
+    try {
+      ctx = new C({ latencyHint: "interactive" });
+      master = ctx.createGain();
+      fx = ctx.createGain();
+      score = ctx.createGain();
+      room = ctx.createGain();
+      limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -7;
+      limiter.ratio.value = 8;
+      limiter.knee.value = 6;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.17;
+      for (const n of [fx, score, room]) n.connect(master);
+      score.gain.value = room.gain.value = 0;
+      master.connect(limiter);
+      limiter.connect(ctx.destination);
+      resonance = ctx.createConvolver();
+      resonance.normalize = false;
+      resonance.connect(fx);
+      resonate();
+      mix();
+    } catch {
+      ctx = null;
     }
-    noiseBuf = buf;
-    return buf;
   }
-
-  function setMuted(next: boolean) {
-    muted = next;
-    if (!ctx || !master || !music) return;
-    const now = ctx.currentTime;
-    master.gain.cancelScheduledValues(now);
-    master.gain.setTargetAtTime(next ? 0.0001 : 0.9, now, 0.02);
-    if (!next && bedOn) ensureBed();
-  }
-
-  function voiceEnd(nodes: Array<{ disconnect: () => void }>) {
-    voices = Math.max(0, voices - 1);
-    for (const node of nodes) node.disconnect();
-  }
-
-  function blip(key: string, freq: number, dur: number, type: Tone, gain: number, slide?: number, gap = 0.045) {
-    if (muted) return;
-    const audio = ensure();
-    if (!audio || !sfx) return;
-    if (audio.state === "suspended") void audio.resume();
-    if (audio.state === "closed") return;
-    const now = audio.currentTime;
-    const prev = last.get(key) ?? 0;
-    if (now - prev < gap) return;
-    if (voices > 18) return;
-    last.set(key, now);
-    const osc = audio.createOscillator();
-    const amp = audio.createGain();
-    osc.type = type;
-    const rate = 1 + (Math.random() * 2 - 1) * 0.045;
-    osc.frequency.setValueAtTime(freq * rate, now);
-    if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(40, slide), now + dur);
-    amp.gain.setValueAtTime(0.0001, now);
-    amp.gain.exponentialRampToValueAtTime(gain, now + 0.008);
-    amp.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-    osc.connect(amp);
-    amp.connect(sfx);
-    voices += 1;
-    osc.onended = () => voiceEnd([osc, amp]);
-    osc.start(now);
-    osc.stop(now + dur + 0.02);
-  }
-
-  function grit(key: string, dur: number, gain: number, freq: number, gap = 0.04) {
-    if (muted) return;
-    const audio = ensure();
-    if (!audio || !sfx) return;
-    if (audio.state === "suspended") void audio.resume();
-    if (audio.state === "closed") return;
-    const now = audio.currentTime;
-    const prev = last.get(key) ?? 0;
-    if (now - prev < gap) return;
-    if (voices > 18) return;
-    last.set(key, now);
-    const src = audio.createBufferSource();
-    const filter = audio.createBiquadFilter();
-    const amp = audio.createGain();
-    src.buffer = noise(audio);
-    src.loop = true;
-    filter.type = "bandpass";
-    filter.frequency.setValueAtTime(freq, now);
-    filter.Q.value = 0.7;
-    amp.gain.setValueAtTime(0.0001, now);
-    amp.gain.exponentialRampToValueAtTime(gain, now + 0.005);
-    amp.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-    src.connect(filter);
-    filter.connect(amp);
-    amp.connect(sfx);
-    voices += 1;
-    src.onended = () => voiceEnd([src, filter, amp]);
-    src.start(now);
-    src.stop(now + dur + 0.02);
-  }
-
-  function stopBed(audio: AudioContext) {
-    const now = audio.currentTime;
-    if (music) {
-      music.gain.cancelScheduledValues(now);
-      music.gain.setTargetAtTime(0.0001, now, 0.08);
-    }
-    const oscs = bedNodes.splice(0);
-    const gains = bedGains.splice(0);
-    for (const osc of oscs) {
-      try {
-        osc.stop(now + 0.4);
-      } catch {
-        /* already stopped */
+  function resonate() {
+    if (!ctx) return;
+    // A short decaying modal response. The route selects the resonances of the board.
+    const ir = ctx.createBuffer(2, Math.ceil(0.31 * ctx.sampleRate), ctx.sampleRate),
+      base = [146.83, 164.81, 110, 196, 123.47, 97.998][field] || 146.83;
+    for (let ch = 0; ch < 2; ch++) {
+      const a = ir.getChannelData(ch);
+      for (let j = 0; j < a.length; j++) {
+        const t = j / ctx.sampleRate;
+        a[j] =
+          0.00038 *
+          (1 - Math.exp(-t * 370)) *
+          (Math.exp(-t * 23) * Math.sin(2 * Math.PI * base * (1 + ch * 0.001) * t) +
+            0.52 * Math.exp(-t * 29) * Math.sin(2 * Math.PI * base * (2.013 + ch * 0.004) * t) +
+            0.27 * Math.exp(-t * 44) * Math.sin(2 * Math.PI * base * 3.6 * t));
       }
     }
-    window.setTimeout(() => {
-      for (const osc of oscs) osc.disconnect();
-      for (const amp of gains) amp.disconnect();
-    }, 480);
+    resonance.buffer = ir;
   }
-
-  function ensureBed() {
-    const audio = ensure();
-    if (!audio || !music || bedNodes.length > 0) return;
-    const voicesBed: Array<[number, OscillatorType, number]> = [
-      [110, "sine", 0.25],
-      [164.81, "sine", 0.14],
-      [220.32, "sine", 0.114], [329.62, "sine", 0.051],
-    ];
-    for (const [freq, type, level] of voicesBed) {
-      const osc = audio.createOscillator();
-      const amp = audio.createGain();
-      osc.type = type;
-      osc.frequency.value = freq;
-      amp.gain.value = level;
-      osc.connect(amp);
-      amp.connect(music);
-      osc.start();
-      bedNodes.push(osc);
-      bedGains.push(amp);
+  function mix() {
+    if (!ctx) return;
+    target(master, muted ? 0 : 0.95, 0.009);
+    target(fx, effectsOn ? vol[0] : 0, 0.012);
+    const alive = running && !muted;
+    target(
+      score,
+      alive ? vol[1] * depth() * (1 - 0.52 * pressure) * (speed > 1 ? 0.84 : 1) : 0,
+      alive ? 0.44 : 0.1,
+    );
+    target(room, alive ? vol[2] * (1 - 0.28 * pressure) : 0, alive ? 0.54 : 0.085);
+  }
+  function release() {
+    session++;
+    for (const v of voices) {
+      try {
+        target(v.g, 0, 0.005);
+        v.s.stop(now() + 0.028);
+      } catch {
+        /* The source may have already stopped. */
+      }
     }
-    const now = audio.currentTime;
-    music.gain.cancelScheduledValues(now);
-    music.gain.setValueAtTime(0.0001, now);
-    music.gain.setTargetAtTime(muted ? 0.0001 : 0.15, now, 0.6);
+    voices.clear();
+    last = {};
+    issued = [];
+    quietUntil = 0;
   }
-
-  function bed(on: boolean) {
-    bedOn = on;
-    const audio = ensure();
-    if (!audio || !music) return;
-    if (!on) {
-      stopBed(audio);
+  function stopBeds(fade = 0.6) {
+    for (const { source, gain } of players) {
+      const p = gain.gain,
+        t = now();
+      p.cancelScheduledValues(t);
+      p.setValueAtTime(p.value, t);
+      p.linearRampToValueAtTime(0, t + fade);
+      source.onended = () => {
+        source.disconnect();
+        gain.disconnect();
+      };
+      source.stop(t + fade + 0.01);
+    }
+    players = [];
+    activeBank = -1;
+  }
+  function startBeds() {
+    if (!ctx || !running || activeBank === loaded || !material.score || !material.room || muted)
+      return;
+    const t = now() + 0.012;
+    if (!clock) clock = t;
+    stopBeds();
+    activeBank = loaded;
+    for (const [k, bus] of [
+      ["score", score],
+      ["room", room],
+    ] as const) {
+      const s = ctx.createBufferSource(),
+        gain = ctx.createGain();
+      s.buffer = material[k]!;
+      s.loop = true;
+      s.loopEnd = k === "score" ? 60 : 31;
+      gain.gain.setValueAtTime(0, t);
+      gain.gain.linearRampToValueAtTime(1, t + 0.62);
+      s.connect(gain);
+      gain.connect(bus);
+      s.start(t, (t - clock) % s.loopEnd);
+      players.push({ source: s, gain });
+    }
+    mix();
+  }
+  function load() {
+    if (!ctx || ended) return;
+    if (bank === scene) return ready;
+    bank = scene;
+    const my = ++version,
+      ac = ctx,
+      id = bank;
+    const decode = async (k: "fx" | "score" | "room") => {
+      const s = atob(banks[id][k]),
+        data = new Uint8Array(s.length);
+      for (let i = 0; i < s.length; i++) data[i] = s.charCodeAt(i);
+      return ac.decodeAudioData(data.buffer);
+    };
+    const impulse = decode("fx");
+    ready = impulse
+      .then((fx) => {
+        if (my === version && !ended) material.fx = fx;
+      })
+      .catch(() => {});
+    Promise.all([decode("score"), decode("room")])
+      .then(([score, room]) => {
+        if (my !== version || ended) return;
+        material.score = score;
+        material.room = room;
+        loaded = id;
+        startBeds();
+      })
+      .catch(() => {
+        if (my === version) bank = -1;
+      });
+  }
+  function unlock() {
+    if (ended || muted) return;
+    init();
+    if (!ctx) return;
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    load();
+    startBeds();
+  }
+  function play(k: string, x = 8, dest = x, intensity = 1, wait = 0) {
+    if (!ctx || ended || muted || !effectsOn || vol[0] === 0 || document.hidden) return;
+    if (!material.fx) {
+      const era = session,
+        start = performance.now();
+      if (ready && ["place", "win", "send"].includes(k))
+        ready.then(() => {
+          if (era === session && material.fx && performance.now() - start < 155)
+            play(k, x, dest, intensity, wait);
+        });
       return;
     }
-    if (audio.state === "suspended") void audio.resume();
-    ensureBed();
-    const now = audio.currentTime;
-    music.gain.setTargetAtTime(muted ? 0.0001 : 0.15, now, 0.45);
-  }
-
-  return {
-    start(){blip('open',294,.21,'sine',.064,294);window.setTimeout(()=>blip('open2',440,.29,'sine',.042,440),90)},
-    choose(k: string) {
-      const n = ({ needle: 659, lance: 494, bloom: 330, drift: 440 } as Record<string, number>)[k];
-      blip('choice', n, .122, 'sine', .042, n * .995, .018);
-      grit('sel', .036, .025, 2700, .018);
-    },
-    lift(){blip("lift",493,.14,"sine",.053,659);window.setTimeout(()=>blip("step",988,.18,"sine",.033,988),72)},
-    core(){blip("boss",116,.92,"triangle",.1,44);blip("res",220,.74,"sine",.049,110);grit("rumble",.57,.055,130)},
-    effects(on: boolean){if(sfx)sfx.gain.value=on?1:0},
-    unlock,
-    resume,
-    setMuted,
-    bed,
-    stop() {
-      disposed = true;
-      bedOn = false;
-      const oscs = bedNodes.splice(0);
-      const gains = bedGains.splice(0);
-      for (const osc of oscs) {
-        try {
-          osc.stop();
-        } catch {
-          /* already stopped */
-        }
-        osc.disconnect();
-      }
-      for (const amp of gains) amp.disconnect();
-      if (ctx && ctx.state !== "closed") void ctx.close();
-      ctx = null;
-      master = null;
-      sfx = null;
-      music = null;
-    },
-    ui() {
-      blip("ui", 880, 0.045, "sine", 0.035, 620, 0.02);
-      grit("ui-n", 0.03, 0.02, 1800, 0.02);
-    },
-    place() {
-      blip("place", 246, 0.126, "sine", 0.085, 91, 0.02);
-      blip("place-h", 740, 0.098, "triangle", 0.023, 493, 0.02);
-    },
-    shot(kind: string) {
-      if (kind === "needle") {
-        blip("needle", 1320, 0.056, "triangle", 0.009, 980, 0.035);
-        grit("needle-n", 0.02, 0.03, 3200, 0.03);
-      } else if (kind === "lance") {
-        blip("lance", 180, 0.16, "sine", 0.07, 62, 0.05);
-        grit("lance-n", 0.08, 0.045, 420, 0.05);
-      } else if (kind === "bloom") {
-        blip("bloom", 120, 0.14, "triangle", 0.065, 48, 0.05);
-        grit("bloom-n", 0.16, 0.06, 180, 0.05);
-      } else {
-        blip("drift", 520, 0.12, "sine", 0.028, 390, 0.06);
-        blip("drift-h", 780, 0.14, "triangle", 0.02, 620, 0.06);
-      }
-    },
-    explode() {
-      blip("explode", 78, 0.24, "sine", 0.08, 36, 0.07);
-      grit("explode-n", 0.2, 0.07, 140, 0.07);
-    },
-    kill(big: boolean) {
-      if (big) {
-        blip("core", 160, 0.32, "sine", 0.08, 48, 0.03);
-        grit("core-n", 0.22, 0.06, 200, 0.04);
+    const t = now(),
+      pace = speed > 1 ? 1.36 : 1,
+      attack = ["needle", "lance", "bloom", "drift"].includes(k);
+    const limits: Record<string, number> = {
+      needle: 0.235,
+      lance: 0.36,
+      bloom: 0.45,
+      drift: 1.55,
+      leak: 0.38,
+      place: 0.066,
+      upgrade: 0.135,
+      sell: 0.12,
+      send: 0.28,
+      stop: 0.7,
+      core: 0.9,
+      win: 0.7,
+      fail: 0.64,
+      rewind: 0.45,
+    };
+    const gap = limits[k] || 0.1;
+    if (t - (last[k] ?? -10) < gap * (attack ? pace : 1)) return;
+    if (attack) {
+      issued = issued.filter((z) => z > t - 1);
+      if (
+        t < quietUntil ||
+        issued.length >= (speed === 2 ? 5 : 7) ||
+        (issued.at(-1) ?? -10) > t - 0.074 ||
+        voices.size >= 6
+      )
         return;
+      issued.push(t);
+    } else if (["core", "leak", "stop", "fail", "win"].includes(k)) {
+      quietUntil = t + (k === "leak" ? 0.49 : 0.66);
+      for (const v of voices) if (v.attack) target(v.g, 0.09, 0.018);
+      if (running && ["leak", "stop", "fail", "win"].includes(k)) {
+        for (const g of [room, score]) {
+          const p = g.gain,
+            v = p.value;
+          p.cancelScheduledValues(t);
+          p.setTargetAtTime(v * 0.28, t, 0.033);
+          p.setTargetAtTime(v, t + 0.45, 0.48);
+        }
       }
-      blip("kill", 988, 0.105, "sine", 0.028, 872, 0.028);
-      grit("kill-n", 0.04, 0.025, 1400, 0.028);
+    }
+    if (voices.size >= 10) {
+      const v = [...voices].find((v) => v.attack) || voices.values().next().value!;
+      v.s.stop();
+      voices.delete(v);
+    }
+    last[k] = t;
+    let name = k;
+    if (attack || k === "place") {
+      seq[k] = seq[k] == null ? 0 : (seq[k] + 1 + Math.floor(Math.random() * 2)) % 3;
+      name += seq[k];
+    }
+    const range = banks[scene].index[name];
+    if (!range) return;
+    const s = ctx.createBufferSource(),
+      p = ctx.createStereoPanner(),
+      g = ctx.createGain(),
+      tone = ctx.createBiquadFilter();
+    const onset = t + 0.003 + wait;
+    s.buffer = material.fx;
+    g.gain.value = intensity * (attack ? 1 - 0.28 * pressure : 1);
+    s.playbackRate.value = attack || k === "place" ? 1 + (Math.random() - 0.5) * 0.039 : 1;
+    p.pan.setValueAtTime((x - 8) * 0.044, onset);
+    p.pan.linearRampToValueAtTime(
+      (dest - 8) * 0.044,
+      onset + Math.min(0.22, 0.055 + Math.abs(dest - x) * 0.025),
+    );
+    tone.type = "lowpass";
+    tone.frequency.value = attack ? 6700 - pressure * 2300 : 11200;
+    tone.Q.value = 0.32;
+    s.connect(tone);
+    tone.connect(g);
+    g.connect(p);
+    p.connect(fx);
+    if (attack || k === "place") p.connect(resonance);
+    const v = { s, g, attack };
+    voices.add(v);
+    s.onended = () => {
+      voices.delete(v);
+      for (const ob of [g, p, tone, s]) ob.disconnect();
+    };
+    s.start(onset, range[0], range[1]);
+  }
+  return {
+    unlock,
+    resume: unlock,
+    stage(v: string) {
+      if (v !== stage) {
+        stage = v;
+        mix();
+      }
     },
-    leak() {
-      blip("leak", 110, 0.3, "sine", 0.08, 42, 0.05);
-      grit("leak-n", 0.18, 0.05, 160, 0.05);
+    bed(on: boolean) {
+      running = on;
+      if (on) startBeds();
+      mix();
+    },
+    setMuted(m: boolean) {
+      if (m && !muted) release();
+      muted = m;
+      mix();
+    },
+    effects(on: boolean) {
+      effectsOn = on;
+      mix();
+    },
+    volumes(v: number[]) {
+      vol = v;
+      mix();
+    },
+    palette(n: number) {
+      scene = n;
+      if (ctx) load();
+    },
+    focus(id: number) {
+      if (id !== field) {
+        field = id;
+        resonate();
+      }
+    },
+    density(n: number, fast: number) {
+      const p = Math.min(1, Math.floor(n / 3) / 5);
+      if (p !== pressure || speed !== fast) {
+        pressure = p;
+        speed = fast;
+        mix();
+      }
+    },
+    start() {
+      stage = "prep";
+      release();
+      pressure = 0;
+      speed = 1;
+      mix();
+    },
+    place(x = 8) {
+      play("place", x);
+    },
+    lift() {
+      play("upgrade");
+    },
+    sell() {
+      play("sell");
+    },
+    core() {
+      stage = "core";
+      mix();
+      play("core");
+    },
+    shot(k: string, x = 8, to = x, n = 1) {
+      if (k !== "bloom") play(k, x, to, k === "drift" ? Math.min(1.1, 0.68 + n * 0.08) : 1);
+    },
+    explode(x = 8) {
+      play("bloom", x);
+    },
+    kill(big: boolean, x = 8) {
+      if (big) play("stop", x);
     },
     wave() {
-      blip("wave", 320, 0.1, "sine", 0.04, 480, 0.08);
-      window.setTimeout(() => blip("wave2", 480, 0.14, "triangle", 0.035, 720, 0), 90);
+      stage = "wave";
+      mix();
+      play("send");
+    },
+    leak(x = 8) {
+      play("leak", x);
     },
     win() {
-      blip("win", 523, 0.14, "sine", 0.05, 660, 0);
-      window.setTimeout(() => blip("win2", 784, 0.16, "sine", 0.05, 880, 0), 120);
-      window.setTimeout(() => blip("win3", 1046, 0.22, "triangle", 0.04, 1240, 0), 240);
+      if (now() - (last.stop ?? -9) > 0.5) play("win");
     },
     lose() {
-      blip("lose", 220, 0.28, "sine", 0.06, 90, 0);
-      grit("lose-n", 0.24, 0.04, 120, 0);
+      if (now() - (last.leak ?? -9) > 0.33) play("fail");
     },
-    close() {
-      blip("close", 392, 0.16, "sine", 0.045, 262, 0);
-      window.setTimeout(() => blip("close2", 196, 0.28, "triangle", 0.04, 98, 0), 110);
+    rewind() {
+      release();
+      play("rewind");
+    },
+    quiet: release,
+    close: release,
+    stop() {
+      ended = true;
+      version++;
+      release();
+      stopBeds();
+      material = {};
+      ctx?.close().catch(() => {});
     },
   };
 }
-
 export type AudioBus = ReturnType<typeof createAudio>;

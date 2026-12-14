@@ -1,6 +1,8 @@
 @import "@fontsource-variable/mona-sans/wght.css";
 @import "@fontsource-variable/inter/wght.css";
 @import "tailwindcss";
+@source not "../standalone";
+@source not "./game/*.json";
 
 @font-face {
   font-family: "Commit Mono";
