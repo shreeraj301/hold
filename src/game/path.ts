@@ -9,7 +9,14 @@ export type PathGeom = {
   set: Set<string>;
 };
 
-function pushLine(into: Cell[], c0: number, r0: number, c1: number, r1: number, skipStart: boolean) {
+function pushLine(
+  into: Cell[],
+  c0: number,
+  r0: number,
+  c1: number,
+  r1: number,
+  skipStart: boolean,
+) {
   const dc = Math.sign(c1 - c0);
   const dr = Math.sign(r1 - r0);
   let c = c0;
@@ -22,16 +29,24 @@ function pushLine(into: Cell[], c0: number, r0: number, c1: number, r1: number, 
   }
 }
 
-export function makePath(): PathGeom {
+export function makePath(
+  turns: [number, number][] = [
+    [0, 1],
+    [12, 1],
+    [12, 4],
+    [3, 4],
+    [3, 7],
+    [15, 7],
+  ],
+): PathGeom {
   const cells: Cell[] = [];
-  const lines: [number, number, number, number][] = [
-    [0, 1, 12, 1],
-    [12, 1, 12, 4],
-    [12, 4, 3, 4],
-    [3, 4, 3, 7],
-    [3, 7, 15, 7],
-  ];
-  lines.forEach(([c0, r0, c1, r1], i) => pushLine(cells, c0, r0, c1, r1, i > 0));
+  for (let i = 1; i < turns.length; i++) {
+    const [x, y] = turns[i - 1],
+      [u, v] = turns[i];
+    if ((x !== u && y !== v) || (x === u && y === v))
+      throw new Error("Expected a non-empty, orthogonal segment");
+    pushLine(cells, x, y, u, v, i > 1);
+  }
   const pts = cells.map((cell) => ({ x: cell.c + 0.5, y: cell.r + 0.5 }));
   const segLen: number[] = [];
   const cum: number[] = [0];

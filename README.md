@@ -1,6 +1,6 @@
 # Hold
 
-A tower defense game on a winding route. Four instruments, twelve waves.
+A tabletop tower defense game with six fields and twelve waves.
 
 [Play Hold](https://hold-six.vercel.app) · [Download the standalone edition](https://github.com/shreeraj301/hold/raw/main/standalone/Hold-Edition.html)
 
@@ -12,6 +12,16 @@ npm start
 ```
 
 Open http://localhost:8080. Use `npm run lint`, `npm run typecheck`, `npm test` and `npm run build` for the repository checks.
+
+## Phase 2
+
+- Choose a field with its diagram, arrow keys or a swipe on the tabletop. Select a preview instrument to open its guide.
+- Continue a saved field from the last preparation window. Leaving during combat restarts that wave. Each field has its own best score, best wave and perfect clear.
+- Practice any wave with adjustable lives and gold. Retry restores the positions from the last send. Use Reset setup to start with an empty field.
+- Daily rotates at midnight UTC. Everyone gets the same board, gold and lives. Scores are local. Replacing an unfinished first attempt records zero. Share opens a PNG of the run.
+- Progress is stored in the current browser on the current origin. Ribbon reads hold-save-v2 without changing it. The original theme and settings keys still work.
+
+After npm ci, run node scripts/edition.mjs to rebuild the self-contained game in standalone/Hold-Edition.html. Run node --experimental-strip-types --test scripts/game.test.mjs on Node 22.18 or newer to check routes, challenges and saved data.
 
 ## Play
 
