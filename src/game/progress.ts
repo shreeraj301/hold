@@ -123,7 +123,7 @@ export function readRecord(key: string, id: number): RecordData {
     if (data.perfect === true) r.perfect = true;
     if (
       typeof data.image === "string" &&
-      /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+\/]+={0,2}$/.test(data.image) &&
+      /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/.test(data.image) &&
       data.image.slice(22).length % 4 === 0
     )
       r.image = data.image;
