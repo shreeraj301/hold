@@ -1,3 +1,4 @@
+import { audioPreferences, DEFAULT_MIX, SETTINGS_KEY, AUDIO_VERSION } from "./preferences";
 import sequences from "./tracks.json";
 type Clip = {
   tick: number;
@@ -46,6 +47,8 @@ import type { Enemy, Floater, Particle, Phase, Shot, Tower } from "./types";
 import { fields, layouts, gradeNames, challenge, diagram, type Mode } from "./fields";
 import { readRecord, writeRecord, type RecordData, type Checkpoint } from "./progress";
 const STEP = 1 / 60;
+const LANE_WIDTH = 0.838,
+  GATE_RADIUS = LANE_WIDTH / 2;
 type SpawnItem = { kind: EnemyKind; at: number };
 type G = CanvasRenderingContext2D;
 type Paint = string | CanvasGradient;
@@ -71,41 +74,35 @@ export function createGame(body: HTMLDivElement) {
     less = matchMedia("(prefers-reduced-motion: reduce)");
   const pref = {
     theme: "paper",
-    sound: true,
-    fx: true,
-    ambient: true,
-    profile: 0,
-    mix: [0.86, 0.57, 0.72],
+    ...audioPreferences({}),
     motion: less.matches,
     contrast: false,
     shake: false,
     keys: true,
     taught: false,
   };
+  let localSettings = true;
+  function persist() {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(pref));
+      localSettings = true;
+    } catch {
+      localSettings = false;
+    }
+  }
   try {
     const previousTheme = localStorage.getItem("hold-theme");
     if (previousTheme === "light" || previousTheme === "dark")
       pref.theme = previousTheme === "light" ? "paper" : "dark";
-    Object.assign(pref, JSON.parse(localStorage.getItem("hold-edition-settings") || "{}"));
-  } catch {
-    /* Browser storage is optional. */
-  }
-  function persist() {
-    try {
-      localStorage.setItem("hold-edition-settings", JSON.stringify(pref));
-    } catch {
-      /* Private window. */
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "null");
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      Object.assign(pref, saved, audioPreferences(saved));
+      if (saved.audioVersion !== AUDIO_VERSION) persist();
     }
+  } catch {
+    // An unreadable preference must never prevent play.
+    localSettings = false;
   }
-  if (!Array.isArray(pref.mix) || pref.mix.length !== 3) pref.mix = [0.86, 0.57, 0.72];
-  pref.mix = pref.mix.map((v) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0)));
-  if (!pref.fx) pref.mix[0] = 0;
-  if (!pref.ambient) {
-    pref.mix[1] = 0;
-    pref.mix[2] = 0;
-  }
-  pref.fx = pref.ambient = true;
-  if (![0, 1, 2].includes(pref.profile)) pref.profile = 0;
   const glyphs: Record<string, string> = {
     fields: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
     practice: "M12 4a8 8 0 1 1-.01 0M12 9a3 3 0 1 1-.01 0M12 2v4m0 12v4M2 12h4m12 0h4",
@@ -313,6 +310,7 @@ export function createGame(body: HTMLDivElement) {
   }
   function prepMenu(animate = false) {
     if (phase !== "menu") return;
+    const focused = (root.activeElement as HTMLElement | null)?.dataset?.act;
     daily = challenge();
     loadField(mode === "daily" ? daily.id : pickedId);
     const f = current(),
@@ -482,6 +480,10 @@ export function createGame(body: HTMLDivElement) {
         "icon",
         'aria-label="Save best board" title="Save best board"',
       );
+    if (focused?.startsWith("field-") && mode !== "daily")
+      body
+        .querySelector<HTMLButtonElement>('#fields [aria-pressed="true"]')
+        ?.focus({ preventScroll: true });
     if (animate && !reduceMotion)
       canvas.animate(
         [
@@ -586,7 +588,13 @@ export function createGame(body: HTMLDivElement) {
     begin();
   }
 
-  const audio: AudioBus = createAudio();
+  let audioError = "",
+    studioTimer = 0,
+    awaitingGesture = false;
+  const audio: AudioBus = createAudio((reason) => {
+    audioError = reason;
+    updateSoundUI();
+  });
   let reduceMotion = pref.motion;
 
   let phase: Phase = "menu";
@@ -1199,10 +1207,14 @@ export function createGame(body: HTMLDivElement) {
     });
     Object.keys(enemyColor).forEach((k) => (enemyColor[k] = color[k]));
     $("theme").innerHTML = icon(paper ? "moon" : "sun");
-    $("theme").title = paper ? "Switch to Graphite" : "Switch to paper";
-    $("sound").innerHTML = icon(pref.sound ? "volume" : "mute");
-    $("sound").title = pref.sound ? "Mute" : "Enable sound";
-    $("sound").setAttribute("aria-label", $("sound").title);
+    $("theme").title = paper ? "Switch to Graphite" : "Switch to Paper";
+    $("theme").setAttribute("aria-label", $("theme").title);
+    body.classList.toggle("noShortcuts", !pref.keys);
+    $("speed").title = pref.keys ? "Change speed (F)" : "Change speed";
+    body.querySelector<HTMLElement>("[data-act=pause]")!.title = pref.keys ? "Pause (P)" : "Pause";
+    body.style.setProperty("--entry", paper ? "#086C59" : "#117461");
+    body.style.setProperty("--exit", paper ? "#CF431C" : "#D94B1F");
+    updateSoundUI();
     reduceMotion = pref.motion;
     shake = pref.shake && !reduceMotion;
   };
@@ -1258,7 +1270,7 @@ export function createGame(body: HTMLDivElement) {
       else unit(g, k as EnemyKind, 0.5, 0.5, 0, k === "core" ? 1 : 1.6);
     }
   }
-  function coverage(x: number, y: number, r: number, g?: G) {
+  function coverage(x: number, y: number, r: number) {
     let length = 0;
     for (let i = 0; i < points.length - 2; i += 2) {
       const [ax, ay, bx, by] = points.slice(i, i + 4),
@@ -1273,12 +1285,6 @@ export function createGame(body: HTMLDivElement) {
         q = Math.min(len, h + l);
       if (p >= q) continue;
       length += q - p;
-      if (g) {
-        g.lineCap = "butt";
-        const pts = [ax + p * vx, ay + p * vy, ax + q * vx, ay + q * vy];
-        line(g, pts, color.mint + "50", 0.77);
-        line(g, pts, color.mint, 0.067);
-      }
     }
     return length;
   }
@@ -1289,11 +1295,20 @@ export function createGame(body: HTMLDivElement) {
     g.beginPath();
     g.rect(0, 0, 16, 10);
     g.clip();
+    maskGates(g);
     ring(g, x, y, r, c + (preview ? "0e" : "15"));
     g.setLineDash([0.09, 0.084]);
     ring(g, x, y, r, c + (preview ? "90" : "e0"), 0.03);
     g.setLineDash([]);
-    if (!preview) coverage(x, y, r, g);
+    if (!preview && coverage(x, y, r) > 0) {
+      // Reuse the exact route, including arcTo bends. Only the analytical centerline counts for range.
+      g.beginPath();
+      g.arc(x, y, r, 0, tau);
+      g.clip();
+      g.lineCap = g.lineJoin = "round";
+      route(g, color.mint + "50", LANE_WIDTH - 0.068);
+      route(g, color.mint, 0.067);
+    }
     g.restore();
   }
   function alpha(n: number) {
@@ -1425,17 +1440,19 @@ export function createGame(body: HTMLDivElement) {
         }
       }
       g.globalAlpha = 1;
+      g.save();
+      g.scale(1 / s, 1 / s);
       for (const f of floaters) {
         if (f.life < 0 || !playing()) continue;
         g.globalAlpha = f.life / f.max;
-        g.font = "bold " + Math.max(0.29, 11 / s) + 'px "Commit Mono",monospace';
+        g.font = "bold " + Math.max(0.29 * s, 11) + 'px "Commit Mono",monospace';
         g.fillStyle = f.color;
-        g.fillText(f.text, f.x, f.y);
+        g.fillText(f.text, f.x * s, f.y * s);
       }
-      g.globalAlpha = 1;
+      g.restore();
     }
     if (gateFlash > 0 && playing())
-      ring(g, points.at(-2)!, points.at(-1)!, 0.6, color.red + alpha(gateFlash), 0.07);
+      ring(g, path.pts.at(-1)!.x, path.pts.at(-1)!.y, 0.6, color.red + alpha(gateFlash), 0.07);
   }
   function guideDraw() {
     const el = $("example");
@@ -1488,7 +1505,8 @@ export function createGame(body: HTMLDivElement) {
   const tilt = -0.315,
     squash = 0.735;
   function skin(p: boolean) {
-    if (light !== p) artLayer = undefined;
+    artLayer = undefined;
+    cutBase = undefined;
     light = p;
     Object.assign(
       color,
@@ -1991,17 +2009,15 @@ export function createGame(body: HTMLDivElement) {
           : ["#79cfae", "#bcf8de", "#56bc9b", "#deffe8", "#7ddbb7"]
       ).entries())
         foil.addColorStop(i / 4, col);
-      g.beginPath();
-      for (let q = path.total - 0.48; q >= Math.max(0.45, start); q -= 0.074) {
-        const a = samplePath(path, q);
-        g.lineTo(a.x, a.y);
+      // Keep the print's metallic inlay on the same bends as the dashed route.
+      if (start > 0) {
+        const turns = path.cum.filter((at) => at > 0 && at < start).length;
+        const from = start - turns * 0.27 * (2 - Math.PI / 2);
+        g.setLineDash([0, from, path.total, 1]);
       }
-      g.strokeStyle = "#191f2130";
-      g.lineWidth = 0.15;
-      g.stroke();
-      g.strokeStyle = foil;
-      g.lineWidth = 0.083;
-      g.stroke();
+      route(g, "#191f2130", 0.15);
+      route(g, foil, 0.083);
+      g.setLineDash([]);
       if (p < 1) {
         const a = samplePath(path, start);
         glint(g, a.x, a.y, 1.7, gold ? "#ffcb69" : "#5edaba", 0.55);
@@ -2052,7 +2068,10 @@ export function createGame(body: HTMLDivElement) {
     g.drawImage(artLayer, -220 / 90, -250 / 90, 1880 / 90, 1400 / 90);
     tabletop = true;
     g.lineJoin = g.lineCap = "round";
+    g.save();
+    maskGates(g);
     etched(g, print.marks, print.perfect, Math.min(1, progress * 1.12));
+    g.restore();
     for (const [k, x, y, a, r] of print.team) piece(g, k, x, y, a, 1.01, 0, r);
     tabletop = false;
   }
@@ -2166,6 +2185,8 @@ export function createGame(body: HTMLDivElement) {
       renderCut();
       if (playhead >= tape.length - 1) {
         cutPlaying = false;
+        audio.quiet();
+        audio.bed(false);
         el.textContent = "Replay";
         timeOfCut = uiTime;
       }
@@ -2191,7 +2212,7 @@ export function createGame(body: HTMLDivElement) {
       }
     }
   }
-  function route(g: G, stroke: string, width: number, dy = 0) {
+  function route(g: G, stroke: Paint, width: number, dy = 0) {
     g.beginPath();
     g.moveTo(points[0], points[1] + dy);
     for (let i = 2; i < points.length - 2; i += 2)
@@ -2200,6 +2221,40 @@ export function createGame(body: HTMLDivElement) {
     g.strokeStyle = stroke;
     g.lineWidth = width;
     g.stroke();
+  }
+  // Holes keep dynamic overlays away from both the face and its keyline.
+  function maskGates(g: G) {
+    g.beginPath();
+    g.rect(-1, -1, 18, 12);
+    for (const p of [path.pts[0], path.pts.at(-1)!]) {
+      g.moveTo(p.x + GATE_RADIUS, p.y);
+      g.arc(p.x, p.y, GATE_RADIUS, 0, tau);
+    }
+    g.clip("evenodd");
+  }
+  function gate(g: G, entry: boolean, raised: boolean) {
+    const center = entry ? path.pts[0] : path.pts.at(-1)!;
+    const face = body.style.getPropertyValue(entry ? "--entry" : "--exit");
+    at(g, center.x, center.y, 0);
+    // Give the menu pieces depth along the same projection as the instruments.
+    // The top stays exactly on the lane axis, even for the reversed Spiral exit.
+    const depth = raised ? 0.104 : 0.056;
+    g.save();
+    level(g, -depth);
+    const steps = raised ? 4 : 1;
+    for (let i = 0; i < steps; i++) {
+      ring(g, 0, 0, GATE_RADIUS + 0.004, light ? "#26332e" : "#0c1514");
+      level(g, depth / steps);
+    }
+    g.restore();
+    ring(g, 0, 0, GATE_RADIUS, face);
+    const edge = pref.contrast ? 0.044 : 0.024;
+    ring(g, 0, 0, GATE_RADIUS - edge / 2, pref.contrast ? "#fffef3" : "#ffffff96", edge);
+    if (entry) {
+      g.rotate(samplePath(path, 0).ang);
+      line(g, [-0.072, -0.17, 0.101, 0, -0.072, 0.17], "#f7ffec", 0.083);
+    } else for (const h of [-0.086, 0.086]) line(g, [h, -0.157, h, 0.157], "#fff7e9", 0.07);
+    g.restore();
   }
   function terrain(g: G, s: number, menu = false, mini = false) {
     const c = color,
@@ -2296,15 +2351,18 @@ export function createGame(body: HTMLDivElement) {
           } else ring(g, i, j, 0.025, c.major);
         }
       if (s > 27 || menu) {
+        // Fractional pixel font sizes collapse the advance of the second digit.
+        // Keep the board projection but lay out the labels in whole font pixels.
+        g.save();
+        g.scale(1 / 100, 1 / 100);
         g.fillStyle = c.label;
-        g.font = "520 " + Math.min(0.222, 11.5 / s) + 'px "Commit Mono",monospace';
+        g.font = "520 " + Math.min(22, 1150 / s) + 'px "Commit Mono",monospace';
         g.textAlign = "center";
         g.textBaseline = "middle";
-        for (let i = 0; i < 16; i++) {
-          g.fillText(String.fromCharCode(65 + i), i + 0.5, -0.259);
-          line(g, [i + 0.5, 10.1, i + 0.5, 10.19], c.major, 0.02);
-        }
-        for (let j = 0; j < 10; j++) g.fillText(padWave(j + 1), -0.277, j + 0.5);
+        for (let i = 0; i < 16; i++) g.fillText(String.fromCharCode(65 + i), i * 100 + 50, -26);
+        for (let j = 0; j < 10; j++) g.fillText(padWave(j + 1), -28, j * 100 + 50);
+        g.restore();
+        for (let i = 0; i < 16; i++) line(g, [i + 0.5, 10.1, i + 0.5, 10.19], c.major, 0.02);
       }
       if (menu) {
         for (const x of [-0.34, 16.34])
@@ -2313,17 +2371,16 @@ export function createGame(body: HTMLDivElement) {
             ring(g, x, y, 0.099, c.top);
             line(g, [x - 0.054, y + 0.035, x + 0.054, y - 0.035], c.label, 0.029);
           }
-        g.fillStyle = c.label;
-        g.font = '600 .225px "Commit Mono",monospace';
-        g.textAlign = "left";
       }
     }
     route(g, light ? "#ffffff" : "#414c48", 0.971, 0.038);
     route(g, light ? "#a0a49b" : "#0b1111", 0.938);
     route(g, light ? "#b6bab0" : "#232c2c", 0.89, 0.028);
-    route(g, c.route, 0.838, 0.043);
+    route(g, c.route, LANE_WIDTH);
     route(g, light ? "#4c564514" : "#00000026", 0.803, 0.016);
     route(g, light ? "#edf0df43" : "#60776d46", 0.74, 0.077);
+    g.save();
+    maskGates(g);
     g.setLineDash([0.11, 0.145]);
     route(g, c.dash, 0.028);
     g.setLineDash([]);
@@ -2334,17 +2391,9 @@ export function createGame(body: HTMLDivElement) {
       line(g, [-0.08, -0.124, 0.042, 0, -0.08, 0.124], c.label, 0.048);
       g.restore();
     }
-    for (const entry of [true, false]) {
-      const end = samplePath(path, entry ? 0 : path.total);
-      const k = entry ? "#117461" : "#d94b1f";
-      at(g, end.x, end.y, end.ang);
-      box(g, -0.36, -0.397, 0.72, 0.842, 0.143, "#111b19");
-      level(g, menu ? 0.127 : 0.04);
-      box(g, -0.36, -0.418, 0.72, 0.817, 0.143, k, "#ffffff8a", 0.025);
-      if (entry) line(g, [-0.098, -0.174, 0.084, 0, -0.098, 0.174], "#f7ffec", 0.085);
-      else for (const h of [-0.087, 0.087]) line(g, [h, -0.16, h, 0.16], "#fff7e9", 0.07);
-      g.restore();
-    }
+    g.restore();
+    gate(g, true, menu);
+    gate(g, false, menu);
   }
   function setProjection(g: G) {
     g.setTransform(px, 0, 0, px, 0, 0);
@@ -2390,6 +2439,7 @@ export function createGame(body: HTMLDivElement) {
       g.save();
       const portion = (t - traceStart) / 1.55;
       if (portion < 1) {
+        maskGates(g);
         g.setLineDash([path.total * portion + 0.001, path.total + 1]);
         route(g, color.mint + "c0", 0.078);
       }
@@ -2470,18 +2520,106 @@ export function createGame(body: HTMLDivElement) {
     stats[k].damage += Math.min(e.hp, d);
     if (e.hp <= d) stats[k].kills++;
   }
+  function updateSoundUI() {
+    for (const button of all<HTMLButtonElement>('#sound, [data-act="move-mute"]')) {
+      const label = pref.sound ? "Mute" : "Enable sound";
+      if (button.title !== label) button.innerHTML = icon(pref.sound ? "volume" : "mute");
+      button.title = label;
+      button.setAttribute("aria-label", label);
+      button.classList.toggle("needsAudio", Boolean(pref.sound && audioError));
+    }
+    const silent = pref.mix[1] === 0 && pref.mix[2] === 0;
+    const restore = silent
+      ? '<div class="audioNotice"><span>Music and Room are off</span>' +
+        btn("restoreAudio", "Restore background audio") +
+        "</div>"
+      : "";
+    const error =
+      pref.sound && audioError
+        ? '<div class="audioNotice"><span>' +
+          audioError +
+          "</span>" +
+          btn("retryAudio", "Retry sound") +
+          "</div>"
+        : "";
+    const note = !pref.sound ? '<div class="audioNotice">Master sound is off</div>' : "";
+    for (const el of all<HTMLElement>("[data-audio-note]")) {
+      const hint =
+        el.id === "mixStatus"
+          ? error + restore + note
+          : el.id === "menuStatus"
+            ? error + (pref.sound ? restore : "")
+            : error;
+      if (el.innerHTML !== hint) el.innerHTML = hint;
+    }
+    const saved = $("prefsNote");
+    if (saved)
+      saved.textContent = localSettings
+        ? "Preferences and records are saved on this device when browser storage is available."
+        : "Browser storage is unavailable. Changes will last for this session.";
+    const toggle = body.querySelector<HTMLElement>('[data-act="set-sound"]');
+    toggle?.setAttribute("aria-checked", String(pref.sound));
+  }
+
   function audioSync() {
-    audio.setMuted(!pref.sound || document.hidden);
-    audio.effects(pref.fx);
+    const visible = !document.hidden && !awaitingGesture;
+    const menu = phase === "menu" && !preview;
+    audio.setMuted(!pref.sound || !visible);
     audio.palette(pref.profile);
     audio.volumes(pref.mix);
     audio.focus(fieldId);
+    if (studio || menu) {
+      audio.stage(studio ? "preview" : "menu");
+      audio.density(0, 1);
+    }
     audio.bed(
-      ((playing() && !paused) || studio || !!preview?.audible()) &&
-        pref.ambient &&
+      visible &&
         pref.sound &&
-        !document.hidden,
+        (studio || menu || cutPlaying || !!preview?.audible() || (playing() && !paused)),
     );
+  }
+  function activateSound(retry = false) {
+    if (document.hidden) return;
+    if (awaitingGesture) {
+      awaitingGesture = false;
+      audioSync();
+    }
+    audio.unlock(retry);
+  }
+  function stopSample() {
+    clearTimeout(studioTimer);
+    if (!studio) return;
+    studio = false;
+    audio.quiet();
+    audio.solo(-1);
+  }
+  function sampleMix(channel = -1) {
+    if (!pref.sound || document.hidden) return;
+    clearTimeout(studioTimer);
+    if (!studio || channel !== 0) audio.quiet();
+    studio = true;
+    audio.solo(channel);
+    audioSync();
+    activateSound();
+    if (channel === 0) audio.place();
+    studioTimer = window.setTimeout(
+      () => {
+        stopSample();
+        audioSync();
+      },
+      channel === 0 ? 950 : 3500,
+    );
+  }
+  function toggleSound() {
+    stopSample();
+    pref.sound = !pref.sound;
+    persist();
+    audioSync();
+    if (pref.sound) {
+      activateSound(true);
+      if (modal === "settings") sampleMix();
+    }
+    updateSoundUI();
   }
   function tell(v: string) {
     lastHint = v;
@@ -2884,7 +3022,7 @@ export function createGame(body: HTMLDivElement) {
       }
       prepMenu();
     } else prepareRun(resume);
-    audio.unlock();
+    activateSound();
     audioSync();
     if (menu) canvas.style.cursor = "";
     if (!menu) audio.start();
@@ -2935,7 +3073,7 @@ export function createGame(body: HTMLDivElement) {
     }
     if (!can() || e.button !== 0) return;
     transition?.cancel();
-    audio.unlock();
+    activateSound();
     pointer = {
       id: e.pointerId,
       x: e.clientX,
@@ -2973,6 +3111,7 @@ export function createGame(body: HTMLDivElement) {
   };
   canvas.onpointerup = (e) => {
     if (phase === "menu" && !modal && pointer && pointer.id === e.pointerId) {
+      activateSound();
       const dx = e.clientX - pointer.x,
         dy = e.clientY - pointer.y;
       pointer = null;
@@ -3028,7 +3167,11 @@ export function createGame(body: HTMLDivElement) {
     show("pause");
   }
   function dismiss() {
-    if (cutPlaying) audio.quiet();
+    stopSample();
+    if (cutPlaying) {
+      audio.quiet();
+      audio.bed(false);
+    }
     cutPlaying = false;
     if (modal === "share") clearShare();
     if ($("dialog").open) $("dialog").close();
@@ -3036,11 +3179,12 @@ export function createGame(body: HTMLDivElement) {
     fromPause = false;
   }
   function back() {
-    studio = false;
+    stopSample();
     if (modal === "move") {
       preview?.stop();
       dismiss();
       prepMenu();
+      audioSync();
       body.querySelector<HTMLButtonElement>("[data-act=puzzle]")?.focus({ preventScroll: true });
       return;
     }
@@ -3081,7 +3225,12 @@ export function createGame(body: HTMLDivElement) {
     | "share";
   function show(which: DialogKind, keep = false) {
     const d = $("dialog");
-    if (which === "settings" && !keep) studio = false;
+    if (which !== "result" && cutPlaying) {
+      cutPlaying = false;
+      audio.quiet();
+      audio.bed(false);
+    }
+    if (which === "settings" && !keep) stopSample();
     if (modal === "share" && which !== "share") clearShare();
     if (!modal) {
       returnFocus = root.activeElement as HTMLElement | null;
@@ -3091,6 +3240,7 @@ export function createGame(body: HTMLDivElement) {
     if (playing()) {
       checkpointNow();
       paused = true;
+      if (!studio) audio.quiet();
       audioSync();
     }
     modal = which;
@@ -3162,7 +3312,7 @@ export function createGame(body: HTMLDivElement) {
             ),
           )
           .join("") +
-        '<p class="note" style="margin-top:14px">Preferences and records are saved on this device when browser storage is available.</p>';
+        '<p class="note" id="prefsNote" style="margin-top:14px"></p>';
     else if (which === "guide") html = manual();
     else if (which === "share")
       html =
@@ -3228,10 +3378,13 @@ export function createGame(body: HTMLDivElement) {
       btn("back", icon("close"), "icon", 'aria-label="Close"') +
       "</div>" +
       html;
+    if (which === "result" || which === "pause")
+      d.insertAdjacentHTML("beforeend", '<div data-audio-note role="status"></div>');
     if (which === "share") {
       d.querySelector("img")!.src = shareURL;
       d.querySelector("a")!.href = shareURL;
     }
+    if (which === "settings" || which === "pause" || which === "result") updateSoundUI();
     if (!d.open) d.showModal();
     if (keep) {
       d.querySelector<HTMLElement>('[data-act="' + focus + '"]')?.focus({
@@ -3258,6 +3411,7 @@ export function createGame(body: HTMLDivElement) {
           playhead = Number((e.target as HTMLInputElement).value);
           $("cutPlay").textContent = "Play";
           audio.quiet();
+          audio.bed(false);
           renderCut();
         };
     }
@@ -3349,6 +3503,9 @@ export function createGame(body: HTMLDivElement) {
           .map(([k, n]) => '<div class="stat">' + k + "<b>" + n + "</b></div>")
           .join("") +
         "<p>Best score and waves cleared are tracked locally.</p>";
+    else if (!pref.keys)
+      html +=
+        "<p>Keyboard shortcuts are off. Turn them on in Settings.</p><p>Tab moves between controls. On the board, use the arrow keys to move and Enter to place or inspect.</p>";
     else
       html += [
         ["Select instrument", "1 – 4"],
@@ -3918,6 +4075,7 @@ export function createGame(body: HTMLDivElement) {
             "</output></label>",
         )
         .join("") +
+      '<div id="mixStatus" role="status" data-audio-note></div>' +
       '<details class="credit"><summary>Audio credits</summary>Salamander Grand Piano V2 by Alexander Holm, <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a> · <a target="_blank" rel="noopener" href="https://github.com/Tonejs/audio/tree/master/salamander">Recordings</a>. <a target="_blank" rel="noopener" href="https://kenney.nl/assets/impact-sounds">Kenney Impact Sounds</a>, CC0. Adapted through pitch, filtering, granular processing, spatial mixing and new arrangements.</details>'
     );
   }
@@ -3929,13 +4087,10 @@ export function createGame(body: HTMLDivElement) {
         const i = Number(el.dataset.channel);
         pref.mix[i] = Number(el.value) / 100;
         el.nextElementSibling!.textContent = el.value;
-        audio.volumes(pref.mix);
-        if (pref.sound) {
-          audio.unlock();
-          audio.bed(true);
-          studio = true;
-        }
         persist();
+        audio.volumes(pref.mix);
+        updateSoundUI();
+        sampleMix(i);
       }
     },
     listenerOptions,
@@ -3945,17 +4100,39 @@ export function createGame(body: HTMLDivElement) {
     persist();
     audio.palette(i);
     all(".mixChoices button").forEach((b, j) => b.setAttribute("aria-pressed", String(i === j)));
-    if (modal === "settings" && pref.sound) {
-      studio = true;
-      audio.bed(true);
+    updateSoundUI();
+    sampleMix();
+  }
+  function restoreBackground() {
+    pref.mix[1] = DEFAULT_MIX[1];
+    pref.mix[2] = DEFAULT_MIX[2];
+    persist();
+    for (const el of all<HTMLInputElement>("[data-channel]")) {
+      el.value = String(Math.round(pref.mix[Number(el.dataset.channel)] * 100));
+      el.nextElementSibling!.textContent = el.value;
     }
+    updateSoundUI();
+    audioSync();
+    if (modal === "settings") {
+      body.querySelector<HTMLInputElement>('[data-channel="1"]')?.focus({ preventScroll: true });
+      sampleMix();
+    } else $("sound").focus({ preventScroll: true });
+    $("announce").textContent = "Background audio levels restored.";
   }
   function timeline(index: number) {
     const groups = WAVES[index],
-      end = Math.max(...groups.map((q) => q.delay + (q.count - 1) * q.interval), 1);
+      last = (q: (typeof groups)[number]) => fmt(q.delay + (q.count - 1) * q.interval),
+      end = Math.max(...groups.map(last), 1),
+      times = (q: (typeof groups)[number], spoken = false) =>
+        q.count === 1 ? String(q.delay) : q.delay + (spoken ? " to " : "–") + last(q);
     return (
       '<div class="scoreLine" role="img" aria-label="' +
-      groups.map((q) => q.count + " " + q.kind + ", from " + q.delay + " seconds").join(". ") +
+      groups
+        .map(
+          (q) =>
+            q.count + " " + q.kind + (q.count > 1 ? "s" : "") + ", " + times(q, true) + " seconds",
+        )
+        .join(". ") +
       '">' +
       groups
         .map(
@@ -3973,8 +4150,8 @@ export function createGame(body: HTMLDivElement) {
                 '"></b>',
             ).join("") +
             "</i><small>" +
-            q.delay +
-            "s</small></div>",
+            times(q) +
+            " s</small></div>",
         )
         .join("") +
       "</div>"
@@ -4084,10 +4261,12 @@ export function createGame(body: HTMLDivElement) {
       "</span>" +
       btn("move-mute", icon(pref.sound ? "volume" : "mute"), "icon", 'aria-label="Toggle sound"') +
       btn("back", icon("close"), "icon", 'aria-label="Close"') +
-      '</div><canvas id="table" width="1376" height="896" aria-label="Puzzle board"></canvas><div class="transport" id="transport"></div><div id="moves"></div>';
+      '</div><canvas id="table" width="1376" height="896" aria-label="Puzzle board"></canvas><div class="transport" id="transport"></div><div id="moves"></div><div data-audio-note role="status"></div>';
     d.showModal();
+    updateSoundUI();
     const board = $("table"),
       g = board.getContext("2d")!;
+    let compactLabels = board.clientWidth < 580;
     base.width = 1376;
     base.height = 896;
     const bg = base.getContext("2d")!;
@@ -4122,25 +4301,23 @@ export function createGame(body: HTMLDivElement) {
         for (const s of slots) {
           const [x, y] = parse(s);
           if (placed === s) {
-            const r = TOWERS[z.finalPiece].range;
-            g.save();
-            g.setLineDash([0.1, 0.083]);
-            ring(g, x, y, r, color.mint, 0.042);
-            g.setLineDash([]);
-            ring(g, x, y, r, color.mint + "12");
-            g.restore();
-            for (let u = 0.05; u < path.total - 0.1; u += 0.081) {
-              const p = toXY(u);
-              if (Math.hypot(p.x - x, p.y - y) <= r) ring(g, p.x, p.y, 0.098, color.mint + "bc");
-            }
+            range(g, x, y, z.finalPiece);
           } else if (!coverage) {
             ring(g, x, y, 0.421, color.mint, 0.033);
             ring(g, x, y, 0.322, color.mint + "21");
             g.save();
+            // Draw at backing-store resolution so subpixel font rounding cannot stack glyphs.
+            g.resetTransform();
             g.fillStyle = color.mint;
             g.textAlign = "center";
-            g.font = 'bold 0.35px "Commit Mono",monospace';
-            g.fillText(s, x, y + 0.118);
+            g.textBaseline = "middle";
+            const label = compactLabels ? String.fromCharCode(65 + slots.indexOf(s)) : s;
+            const size = compactLabels ? 44 : 28;
+            g.font = "bold " + size + 'px "Commit Mono", monospace';
+            const measured = g.measureText(label).width;
+            if (measured > 53)
+              g.font = "bold " + Math.floor((size * 53) / measured) + 'px "Commit Mono", monospace';
+            g.fillText(label, 48 + x * 80, 49 + y * 80);
             g.restore();
           }
         }
@@ -4233,7 +4410,7 @@ export function createGame(body: HTMLDivElement) {
             }
           }
         if (cur - gate < 43) {
-          const p = toXY(path.total - 0.01);
+          const p = path.pts.at(-1)!;
           ring(g, p.x, p.y, 0.67, color.red, 0.079);
         }
         if ($("healthP") && $("healthP").textContent !== String(fr[2]))
@@ -4259,7 +4436,11 @@ export function createGame(body: HTMLDivElement) {
             .map((s, i) =>
               btn(
                 "move-c" + i,
-                s + (compare ? " · " + z.clips[s].lives : ""),
+                (compactLabels
+                  ? '<span class="slotKey">' + String.fromCharCode(65 + i) + "</span>"
+                  : "") +
+                  s +
+                  (compare ? " · " + z.clips[s].lives : ""),
                 "secondary",
                 'aria-pressed="' + (s === placed) + '"',
               ),
@@ -4356,6 +4537,7 @@ export function createGame(body: HTMLDivElement) {
           stamp = performance.now();
           done = true;
           playingBack = false;
+          audio.quiet();
           audio.bed(false);
           if (!echo) {
             tried.add(placed);
@@ -4424,19 +4606,6 @@ export function createGame(body: HTMLDivElement) {
     }
     function handle(k: string) {
       if (k === "c0" || k === "c1") select(+k.slice(1));
-      if (k === "mute") {
-        pref.sound = !pref.sound;
-        persist();
-        symbols();
-        audio.setMuted(!pref.sound);
-        if (pref.sound) {
-          audio.unlock();
-          audio.bed(!clip || playingBack);
-        }
-        d.querySelector<HTMLButtonElement>('[data-act="move-mute"]')!.innerHTML = icon(
-          pref.sound ? "volume" : "mute",
-        );
-      }
       if (k === "go" && placed) run(0);
       if (k === "again") reset();
       if (k === "compare") {
@@ -4481,11 +4650,38 @@ export function createGame(body: HTMLDivElement) {
       });
       if (Math.min(...ds) < 0.69) select(ds[0] < ds[1] ? 0 : 1);
     };
+    const sizing = new ResizeObserver(() => {
+      const small = board.clientWidth < 580;
+      if (small === compactLabels) return;
+      compactLabels = small;
+      if (!clip) {
+        const focus = (root.activeElement as HTMLElement | null)?.dataset.act;
+        renderControls();
+        if (focus?.startsWith("move-c"))
+          d.querySelector<HTMLButtonElement>('[data-act="' + focus + '"]')?.focus({
+            preventScroll: true,
+          });
+      }
+      draw();
+    });
+    sizing.observe(board);
+    document.fonts
+      .load('28px "Commit Mono"')
+      .then(() => {
+        if (!board.isConnected || lifeCycle.signal.aborted) return;
+        bg.clearRect(-1, -1, 18, 12);
+        terrain(bg, 50);
+        draw();
+      })
+      .catch(() => {
+        /* Keep the measured fallback font. */
+      });
     preview = {
       handle,
       pausePuzzle,
       audible: () => !clip || playingBack,
       stop: () => {
+        sizing.disconnect();
         cancelAnimationFrame(timer);
         tracksOpen = false;
         audio.quiet();
@@ -4503,8 +4699,13 @@ export function createGame(body: HTMLDivElement) {
 
   function action(act: string, keyboard = false) {
     const [name, arg] = act.split("-");
-    audio.unlock();
-    audio.effects(pref.fx);
+    if (["sound", "set-sound", "move-mute"].includes(act)) return toggleSound();
+    activateSound(act === "retryAudio");
+    if (act === "retryAudio") {
+      if (modal === "settings") sampleMix();
+      return;
+    }
+    if (act === "restoreAudio") return restoreBackground();
     if (act === "cut") {
       if (playhead >= tape.length - 1) playhead = 0;
       timeOfCut = -1;
@@ -4515,6 +4716,7 @@ export function createGame(body: HTMLDivElement) {
         audio.stage("replay");
         audio.density(0, 1);
       }
+      audioSync();
       return;
     }
     if (act === "collection") {
@@ -4619,16 +4821,12 @@ export function createGame(body: HTMLDivElement) {
         tell("Sold " + TOWERS[t.kind].name + " · " + v + " gold returned.");
       }
     }
-    if (["theme", "sound", "set"].includes(name)) {
+    if (["theme", "set"].includes(name)) {
       if (name === "theme")
         pref.theme = arg || (body.classList.contains("paper") ? "dark" : "paper");
       else {
-        const k = (arg || name) as Exclude<keyof typeof pref, "theme" | "mix" | "profile">;
+        const k = arg as "motion" | "contrast" | "shake" | "keys";
         pref[k] = !pref[k];
-        if (k === "sound" && pref.sound) {
-          audio.setMuted(false);
-          audio.unlock();
-        }
         if (k === "motion") {
           demoRun = !pref.motion;
           demoUpdate();
@@ -4687,6 +4885,23 @@ export function createGame(body: HTMLDivElement) {
     e.preventDefault();
     back();
   };
+  // Only arrow selection gives Space the menu's primary action on a tile.
+  // Tabbing to a tile preserves its native button behavior.
+  let arrowTile: Element | null = null;
+  body.addEventListener(
+    "focusout",
+    () => {
+      arrowTile = null;
+    },
+    listenerOptions,
+  );
+  body.addEventListener(
+    "pointerdown",
+    () => {
+      arrowTile = null;
+    },
+    listenerOptions,
+  );
   document.addEventListener(
     "keydown",
     (e) => {
@@ -4705,12 +4920,21 @@ export function createGame(body: HTMLDivElement) {
           (k === "p" || (k === " " && target.tagName !== "BUTTON"))
         ) {
           e.preventDefault();
-          back();
+          action("back", true);
         }
         return;
       }
-      if (!pref.keys && target !== canvas) return;
-      if (k === " " && target.tagName === "BUTTON" && target.matches(":focus-visible")) return;
+      const onGrid = target === canvas && playing();
+      if (target.matches("input, select, textarea, [contenteditable]")) return;
+      if (!pref.keys && !(onGrid && (k.startsWith("arrow") || k === "enter" || k === "escape")))
+        return;
+      if (
+        k === " " &&
+        target.tagName === "BUTTON" &&
+        target.matches(":focus-visible") &&
+        target !== arrowTile
+      )
+        return;
       if (k === "?" && !e.repeat) {
         action("guide");
         return;
@@ -4719,12 +4943,17 @@ export function createGame(body: HTMLDivElement) {
         if (target.tagName === "INPUT") return;
         if (mode !== "daily" && (k === "arrowleft" || k === "arrowright")) {
           e.preventDefault();
+          activateSound();
           changeMode(mode, (pickedId + (k === "arrowleft" ? 5 : 1)) % 6);
+          const tile = body.querySelector<HTMLButtonElement>('#fields [aria-pressed="true"]');
+          tile?.focus({ preventScroll: true });
+          arrowTile = tile;
           return;
         }
         if (k === " " && !e.repeat) {
           e.preventDefault();
-          play();
+          const primary = body.querySelector<HTMLButtonElement>("#startButtons .primary");
+          if (primary && !primary.disabled) action(primary.dataset.act!, true);
         }
         return;
       }
@@ -4744,6 +4973,7 @@ export function createGame(body: HTMLDivElement) {
           preventScroll: true,
         });
         if (k === "enter") {
+          activateSound();
           if (!e.repeat) accept(keyCell);
           return;
         }
@@ -4757,7 +4987,7 @@ export function createGame(body: HTMLDivElement) {
       if (e.repeat) return;
       if (k === "escape") {
         if (placing || selectedId || spot()) clearPick();
-        else pause();
+        else if (pref.keys) pause();
       } else if (k === " " || k === "p") {
         e.preventDefault();
         action(k === " " && phase === "prep" ? "send" : "pause");
@@ -4773,13 +5003,18 @@ export function createGame(body: HTMLDivElement) {
   document.addEventListener(
     "visibilitychange",
     () => {
+      if (document.hidden) {
+        awaitingGesture = true;
+        stopSample();
+        audio.quiet();
+      }
       if (document.hidden && preview) preview.pausePuzzle();
       if (document.hidden && cutPlaying) {
         cutPlaying = false;
         if ($("cutPlay")) $("cutPlay").textContent = "Play";
       }
       if (document.hidden && can()) pause();
-      if (playing() || modal) audioSync();
+      audioSync();
       last = performance.now();
     },
     listenerOptions,
@@ -4802,6 +5037,9 @@ export function createGame(body: HTMLDivElement) {
   update();
   const obs = new ResizeObserver(resize);
   obs.observe(canvas);
+  document.fonts.ready.then(() => {
+    if (!lifeCycle.signal.aborted) resize();
+  });
   window.addEventListener("resize", resize, listenerOptions);
   let last = performance.now(),
     acc = 0,
@@ -4867,6 +5105,7 @@ export function createGame(body: HTMLDivElement) {
   return {
     destroy() {
       clearShare();
+      clearTimeout(studioTimer);
       lifeCycle.abort();
       obs.disconnect();
       cancelAnimationFrame(raf);

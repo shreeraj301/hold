@@ -29,3 +29,12 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build and check the offline game
+        run: |
+          npx playwright install --with-deps chromium --only-shell
+          node scripts/edition.mjs
+          node scripts/edition-smoke.mjs

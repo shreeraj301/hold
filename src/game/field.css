@@ -872,8 +872,7 @@ summary {
   }
 }
 
-@media (max-width: 900px) and (orientation: portrait),
-  (max-width: 600px) and (min-height: 540px) {
+@media (max-width: 900px) and (orientation: portrait), (max-width: 600px) and (min-height: 540px) {
   .field-app,
   .field-app:not(.menu) {
     --edge: clamp(14px, 4.5vw, 38px);
@@ -1712,11 +1711,7 @@ footer {
 }
 
 .menu #shell {
-  grid-template-rows: clamp(70px, 10.8vh, 112px) minmax(0, 1fr) clamp(
-      96px,
-      15vh,
-      162px
-    );
+  grid-template-rows: clamp(70px, 10.8vh, 112px) minmax(0, 1fr) clamp(96px, 15vh, 162px);
 }
 
 .menu main {
@@ -2134,8 +2129,7 @@ dialog.result {
   }
 }
 
-@media (max-width: 900px) and (orientation: portrait),
-  (max-width: 600px) and (min-height: 540px) {
+@media (max-width: 900px) and (orientation: portrait), (max-width: 600px) and (min-height: 540px) {
   .field-app {
     --edge: clamp(14px, 4.5vw, 38px);
   }
@@ -2459,11 +2453,7 @@ dialog.result {
 /* Field selection */
 .menu #shell {
   max-width: 1640px;
-  grid-template-rows: clamp(72px, 10.2dvh, 108px) minmax(0, 1fr) clamp(
-      148px,
-      24dvh,
-      236px
-    );
+  grid-template-rows: clamp(72px, 10.2dvh, 108px) minmax(0, 1fr) clamp(148px, 24dvh, 236px);
   min-height: 580px;
 }
 .menu header {
@@ -2698,8 +2688,7 @@ dialog.result {
   justify-content: stretch;
   align-items: stretch;
   min-height: 0;
-  padding: clamp(10px, 1.3vh, 16px) clamp(12px, 1.25vw, 21px)
-    clamp(12px, 1.75vh, 20px);
+  padding: clamp(10px, 1.3vh, 16px) clamp(12px, 1.25vw, 21px) clamp(12px, 1.75vh, 20px);
   box-shadow: 0 2px 0 #1516100a;
 }
 .tile:hover {
@@ -3502,7 +3491,7 @@ button.timing[aria-expanded="true"]:after {
 }
 .scoreLine > div {
   display: grid;
-  grid-template-columns: 54px auto 38px;
+  grid-template-columns: 48px minmax(0, 1fr) max-content;
   gap: 6px;
   align-items: center;
   font-size: 12px;
@@ -3510,6 +3499,8 @@ button.timing[aria-expanded="true"]:after {
 }
 .scoreLine small {
   text-align: right;
+  white-space: nowrap;
+  min-width: 78px;
   font: 12px var(--mono);
 }
 .scoreLine i {
@@ -3661,4 +3652,96 @@ dialog.result::backdrop {
   height: 32px;
   min-height: 32px;
   width: 32px;
+}
+
+/* Sound notices stay within the active control surface. */
+[data-audio-note]:empty,
+.noShortcuts .row kbd {
+  display: none;
+}
+#menuStatus {
+  grid-row: 6;
+  min-width: 0;
+}
+.audioNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin: 8px 0 4px;
+  padding: 7px 12px;
+  border-radius: 9px;
+  background: var(--raised);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.audioNotice button {
+  color: var(--mint);
+  min-height: 32px;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.audioNotice button:hover {
+  color: var(--ink);
+}
+#menuStatus .audioNotice {
+  padding: 0;
+  justify-content: flex-start;
+  background: none;
+}
+.needsAudio {
+  position: relative;
+}
+.needsAudio:after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 8px;
+  height: 8px;
+  background: var(--accent);
+  border-radius: 50%;
+}
+.slotKey {
+  display: inline-grid;
+  place-items: center;
+  font: 600 12px var(--mono);
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  width: 21px;
+  height: 21px;
+}
+#moves button:has(.slotKey) {
+  gap: 5px;
+  padding-inline: 7px;
+  font-size: 13px;
+}
+.scoreLine > div {
+  gap: 9px;
+}
+@media (max-width: 600px) {
+  .scoreLine {
+    min-width: min(276px, 87vw);
+    left: 0;
+  }
+  .scoreLine small {
+    font-size: 11px;
+    min-width: 70px;
+  }
+  #menuStatus .audioNotice {
+    font-size: 12px;
+    justify-content: center;
+    margin: 1px 0;
+  }
+  .audioNotice button {
+    font-size: 12px;
+  }
+  #moves button:has(.slotKey) {
+    min-width: 70px;
+  }
 }

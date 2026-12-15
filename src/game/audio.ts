@@ -1,5 +1,6 @@
 // Audio is bundled so the same mix plays online and offline.
 // Salamander Grand Piano V2, Alexander Holm (CC BY 3.0). Kenney Impact Sounds (CC0).
+import { DEFAULT_MIX } from "./preferences";
 import rawBanks from "./sound.json";
 type Bank = {
   index: Record<string, number[]>;
@@ -10,8 +11,11 @@ type Bank = {
 const banks: Bank[] = rawBanks;
 type Voice = { s: AudioBufferSourceNode; g: GainNode; attack: boolean };
 type Bed = { source: AudioBufferSourceNode; gain: GainNode };
+type Channel = "score" | "room" | "fx";
+const channels: Channel[] = ["fx", "score", "room"];
+const labels = { score: "Music", room: "Room", fx: "Effects" };
 
-export function createAudio() {
+export function createAudio(status: (reason: string) => void = () => {}) {
   let ctx: AudioContext | null = null,
     master: GainNode,
     fx: GainNode,
@@ -19,41 +23,51 @@ export function createAudio() {
     room: GainNode,
     limiter: DynamicsCompressorNode,
     resonance: ConvolverNode,
-    bank = -1,
+    duck: GainNode,
     version = 0,
     session = 0,
     ended = false;
   let running = false,
     muted = false,
-    effectsOn = true,
     scene = 0,
     pressure = 0,
     speed = 1,
-    vol = [0.85, 0.55, 0.65],
-    field = 0;
-  let material: Partial<Record<"score" | "room" | "fx", AudioBuffer>> = {},
-    players: Bed[] = [],
-    ready: Promise<void> | null = null,
+    vol: readonly number[] = DEFAULT_MIX,
+    field = 0,
+    solo = -1,
+    resumeTicket = 0,
+    resumeTimer = 0,
+    blocked = false;
+  let material: Partial<Record<Channel, AudioBuffer>> = {},
+    pending: Partial<Record<Channel, Promise<void>>> = {},
     quietUntil = 0,
     last: Record<string, number> = {},
     issued: number[] = [];
+  const players: Partial<Record<"score" | "room", Bed>> = {};
+  const failed = new Set<Channel>();
   const seq: Record<string, number> = {};
   const voices = new Set<Voice>();
-  let activeBank = -1,
-    loaded = -1,
-    stage = "prep",
+  let stage = "prep",
     clock = 0;
   const depth = () =>
-    stage === "core"
-      ? 0.54
-      : stage === "danger"
-        ? 0.63
-        : stage === "replay"
-          ? 0.56
-          : stage === "prep"
-            ? 0.8
-            : 1;
-
+    stage === "menu"
+      ? 0.64
+      : stage === "core"
+        ? 0.8
+        : stage === "danger"
+          ? 0.85
+          : stage === "replay"
+            ? 0.83
+            : stage === "prep"
+              ? 0.94
+              : 1;
+  function report() {
+    if (ended) return;
+    const faults = channels.filter((k) => failed.has(k)).map((k) => labels[k]);
+    status(
+      blocked ? "Sound paused by browser" : faults.length ? faults.join(", ") + " unavailable" : "",
+    );
+  }
   const now = () => ctx?.currentTime || 0,
     target = (node: GainNode, v: number, t = 0.027) => {
       if (node) {
@@ -67,7 +81,11 @@ export function createAudio() {
     const C =
       window.AudioContext ||
       (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!C) return;
+    if (!C) {
+      blocked = true;
+      report();
+      return;
+    }
     try {
       ctx = new C({ latencyHint: "interactive" });
       master = ctx.createGain();
@@ -80,7 +98,11 @@ export function createAudio() {
       limiter.knee.value = 6;
       limiter.attack.value = 0.003;
       limiter.release.value = 0.17;
-      for (const n of [fx, score, room]) n.connect(master);
+      duck = ctx.createGain();
+      score.connect(duck);
+      room.connect(duck);
+      duck.connect(master);
+      fx.connect(master);
       score.gain.value = room.gain.value = 0;
       master.connect(limiter);
       limiter.connect(ctx.destination);
@@ -89,8 +111,20 @@ export function createAudio() {
       resonance.connect(fx);
       resonate();
       mix();
+      ctx.onstatechange = () => {
+        if (!ctx || ended) return;
+        if (ctx.state === "running") {
+          clearTimeout(resumeTimer);
+          blocked = false;
+          startBeds();
+        } else if (!muted && !document.hidden && running) blocked = true;
+        report();
+      };
     } catch {
+      ctx?.close().catch(() => {});
       ctx = null;
+      blocked = true;
+      report();
     }
   }
   function resonate() {
@@ -115,17 +149,19 @@ export function createAudio() {
   function mix() {
     if (!ctx) return;
     target(master, muted ? 0 : 0.95, 0.009);
-    target(fx, effectsOn ? vol[0] : 0, 0.012);
+    target(fx, solo < 1 ? vol[0] : 0, 0.012);
     const alive = running && !muted;
-    target(
-      score,
-      alive ? vol[1] * depth() * (1 - 0.52 * pressure) * (speed > 1 ? 0.84 : 1) : 0,
-      alive ? 0.44 : 0.1,
-    );
-    target(room, alive ? vol[2] * (1 - 0.28 * pressure) : 0, alive ? 0.54 : 0.085);
+    // Keep the score audible under dense waves. The limiter still covers the full mix.
+    const music = 1.6 * vol[1] * depth() * (1 - 0.22 * pressure) * (speed > 1 ? 0.95 : 1);
+    const ambience = vol[2] * (stage === "menu" ? 0.73 : 1) * (1 - 0.2 * pressure);
+    const hearMusic = alive && (solo === -1 || solo === 1);
+    const hearRoom = alive && (solo === -1 || solo === 2);
+    target(score, hearMusic ? music : 0, hearMusic ? 0.17 : 0.043);
+    target(room, hearRoom ? ambience : 0, hearRoom ? 0.2 : 0.043);
   }
   function release() {
     session++;
+    if (ctx) target(duck, 1, 0.025);
     for (const v of voices) {
       try {
         target(v.g, 0, 0.005);
@@ -139,94 +175,127 @@ export function createAudio() {
     issued = [];
     quietUntil = 0;
   }
-  function stopBeds(fade = 0.6) {
-    for (const { source, gain } of players) {
-      const p = gain.gain,
-        t = now();
-      p.cancelScheduledValues(t);
-      p.setValueAtTime(p.value, t);
-      p.linearRampToValueAtTime(0, t + fade);
-      source.onended = () => {
-        source.disconnect();
-        gain.disconnect();
-      };
-      source.stop(t + fade + 0.01);
-    }
-    players = [];
-    activeBank = -1;
-  }
-  function startBeds() {
-    if (!ctx || !running || activeBank === loaded || !material.score || !material.room || muted)
-      return;
-    const t = now() + 0.012;
-    if (!clock) clock = t;
-    stopBeds();
-    activeBank = loaded;
-    for (const [k, bus] of [
-      ["score", score],
-      ["room", room],
-    ] as const) {
-      const s = ctx.createBufferSource(),
-        gain = ctx.createGain();
-      s.buffer = material[k]!;
-      s.loop = true;
-      s.loopEnd = k === "score" ? 60 : 31;
-      gain.gain.setValueAtTime(0, t);
-      gain.gain.linearRampToValueAtTime(1, t + 0.62);
-      s.connect(gain);
-      gain.connect(bus);
-      s.start(t, (t - clock) % s.loopEnd);
-      players.push({ source: s, gain });
-    }
-    mix();
-  }
-  function load() {
-    if (!ctx || ended) return;
-    if (bank === scene) return ready;
-    bank = scene;
-    const my = ++version,
-      ac = ctx,
-      id = bank;
-    const decode = async (k: "fx" | "score" | "room") => {
-      const s = atob(banks[id][k]),
-        data = new Uint8Array(s.length);
-      for (let i = 0; i < s.length; i++) data[i] = s.charCodeAt(i);
-      return ac.decodeAudioData(data.buffer);
+  function retire(key: "room" | "score", fade = 0.36) {
+    const bed = players[key];
+    if (!bed) return;
+    delete players[key];
+    const { source, gain } = bed,
+      t = now(),
+      p = gain.gain;
+    const current = p.value;
+    p.cancelScheduledValues(t);
+    p.setValueAtTime(current, t);
+    p.linearRampToValueAtTime(0, t + fade);
+    source.onended = () => {
+      source.disconnect();
+      gain.disconnect();
     };
-    const impulse = decode("fx");
-    ready = impulse
-      .then((fx) => {
-        if (my === version && !ended) material.fx = fx;
-      })
-      .catch(() => {});
-    Promise.all([decode("score"), decode("room")])
-      .then(([score, room]) => {
-        if (my !== version || ended) return;
-        material.score = score;
-        material.room = room;
-        loaded = id;
-        startBeds();
-      })
-      .catch(() => {
-        if (my === version) bank = -1;
-      });
+    source.stop(t + fade + 0.012);
   }
-  function unlock() {
-    if (ended || muted) return;
+
+  function startBeds() {
+    if (!ctx || ctx.state !== "running" || ended || !running || muted || document.hidden) return;
+    for (const key of ["score", "room"] as const) {
+      const buffer = material[key];
+      if (!buffer || players[key]?.source.buffer === buffer) continue;
+      const t = now() + 0.01;
+      if (!clock) clock = t;
+      const source = ctx.createBufferSource(),
+        gain = ctx.createGain();
+      source.buffer = buffer;
+      source.loop = true;
+      source.loopEnd = Math.min(key === "score" ? 60 : 31, buffer.duration);
+      gain.gain.value = 0;
+      gain.gain.setValueAtTime(0, t);
+      gain.gain.linearRampToValueAtTime(1, t + (players[key] ? 0.36 : 0.22));
+      source.connect(gain);
+      gain.connect(key === "score" ? score : room);
+      source.start(t, (t - clock) % source.loopEnd);
+      retire(key);
+      players[key] = { source, gain };
+    }
+  }
+
+  function load() {
+    if (!ctx || ended || muted) return;
+    const ac = ctx,
+      my = version,
+      bank = banks[scene];
+    for (const key of channels) {
+      if (material[key] || pending[key] || failed.has(key)) continue;
+      pending[key] = (async () => {
+        const raw = atob(bank[key]),
+          bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        return ac.decodeAudioData(bytes.buffer);
+      })()
+        .then((buffer) => {
+          if (my !== version || ended) return;
+          material[key] = buffer;
+          startBeds();
+        })
+        .catch(() => {
+          if (my !== version || ended) return;
+          failed.add(key);
+          if (key !== "fx") retire(key);
+          report();
+        })
+        .finally(() => {
+          if (my === version) delete pending[key];
+        });
+    }
+  }
+
+  function unlock(retry = false) {
+    if (ended || muted || document.hidden) return;
+    if (ctx?.state === "closed") {
+      version++;
+      ctx.onstatechange = null;
+      ctx = null;
+      delete players.score;
+      delete players.room;
+      pending = {};
+      clock = 0;
+      release();
+    }
     init();
     if (!ctx) return;
-    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    if (retry) failed.clear();
+    const ac = ctx;
+    // Request resume synchronously in this gesture, including the Safari interrupted state.
+    if (ac.state !== "running") {
+      const ticket = ++resumeTicket;
+      const check = () => {
+        if (ended || ticket !== resumeTicket || ac !== ctx) return;
+        clearTimeout(resumeTimer);
+        blocked = ac.state !== "running";
+        if (!blocked) startBeds();
+        report();
+      };
+      clearTimeout(resumeTimer);
+      resumeTimer = window.setTimeout(check, 1400);
+      ac.resume().then(check, check);
+    } else if (blocked) {
+      blocked = false;
+      report();
+    }
     load();
     startBeds();
+    if (retry) report();
   }
+
   function play(k: string, x = 8, dest = x, intensity = 1, wait = 0) {
-    if (!ctx || ended || muted || !effectsOn || vol[0] === 0 || document.hidden) return;
+    if (!ctx || ended || muted || solo > 0 || vol[0] === 0 || document.hidden) return;
     if (!material.fx) {
       const era = session,
         start = performance.now();
-      if (ready && ["place", "win", "send"].includes(k))
-        ready.then(() => {
-          if (era === session && material.fx && performance.now() - start < 155)
+      if (pending.fx && ["place", "win", "send"].includes(k))
+        pending.fx.then(() => {
+          if (
+            era === session &&
+            material.fx &&
+            performance.now() - start < (solo === 0 ? 1800 : 250)
+          )
             play(k, x, dest, intensity, wait);
         });
       return;
@@ -266,13 +335,11 @@ export function createAudio() {
       quietUntil = t + (k === "leak" ? 0.49 : 0.66);
       for (const v of voices) if (v.attack) target(v.g, 0.09, 0.018);
       if (running && ["leak", "stop", "fail", "win"].includes(k)) {
-        for (const g of [room, score]) {
-          const p = g.gain,
-            v = p.value;
-          p.cancelScheduledValues(t);
-          p.setTargetAtTime(v * 0.28, t, 0.033);
-          p.setTargetAtTime(v, t + 0.45, 0.48);
-        }
+        // A new cue can't capture a partially ducked volume as the new baseline.
+        const p = duck.gain;
+        p.cancelScheduledValues(t);
+        p.setTargetAtTime(0.58, t, 0.035);
+        p.setTargetAtTime(1, t + 0.33, 0.22);
       }
     }
     if (voices.size >= 10) {
@@ -319,7 +386,7 @@ export function createAudio() {
   }
   return {
     unlock,
-    resume: unlock,
+
     stage(v: string) {
       if (v !== stage) {
         stage = v;
@@ -336,8 +403,8 @@ export function createAudio() {
       muted = m;
       mix();
     },
-    effects(on: boolean) {
-      effectsOn = on;
+    solo(index: number) {
+      solo = index;
       mix();
     },
     volumes(v: number[]) {
@@ -345,8 +412,15 @@ export function createAudio() {
       mix();
     },
     palette(n: number) {
+      if (scene === n) return;
       scene = n;
-      if (ctx) load();
+      version++;
+      release();
+      pending = {};
+      material = {};
+      failed.clear();
+      report();
+      load();
     },
     focus(id: number) {
       if (id !== field) {
@@ -416,7 +490,10 @@ export function createAudio() {
       ended = true;
       version++;
       release();
-      stopBeds();
+      clearTimeout(resumeTimer);
+      if (ctx) ctx.onstatechange = null;
+      retire("score", 0);
+      retire("room", 0);
       material = {};
       ctx?.close().catch(() => {});
     },

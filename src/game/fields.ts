@@ -167,5 +167,5 @@ export function diagram(id: number) {
   const t = fields[id].turns;
   const dot = (n: number, color: string) =>
     `<circle cx="${t[n][0] * 8 + 6}" cy="${t[n][1] * 8 + 6}" r="4.1" fill="${color}" stroke="var(--tile)" stroke-width="1.3"/>`;
-  return `<svg class="mini" aria-hidden="true" viewBox="0 0 132 84"><path d="M${t.map(([x, y]) => [x * 8 + 6, y * 8 + 6].join(" ")).join(" L")}" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>${dot(0, "var(--start)")}${dot(t.length - 1, "var(--accent)")}</svg>`;
+  return `<svg class="mini" aria-hidden="true" viewBox="0 0 132 84"><path d="M${t.map(([x, y]) => [x * 8 + 6, y * 8 + 6].join(" ")).join(" L")}" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>${dot(0, "var(--entry)")}${dot(t.length - 1, "var(--exit)")}</svg>`;
 }
